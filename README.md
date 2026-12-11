@@ -25,6 +25,34 @@ Placeholder format (aligned with VibeGuard):
 - Shape: `__VG_<CATEGORY>_<hash12>__` or `__VG_<CATEGORY>_<hash12>_<N>__`
 - `hash12` is the first 12 hex chars of `HMAC-SHA256(session-random secret, original)`, stable within a session and irreversible to the provider
 
+## OpenCode V2 support
+
+The same package entrypoint supports both V1 and V2:
+
+- **OpenCode V2**: the default export exposes `id` + `setup()`; use the `plugins` array in config.
+- **OpenCode V1 >= 1.18.29**: the default export's `server()` returns V1 hooks.
+- **Older V1**: the named export `VibeGuardPrivacy` still works.
+
+V2 config example:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-vibeguard"]
+}
+```
+
+For a local checkout, point at the package directory:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["./opencode-vibeguard"]
+}
+```
+
+In V2 the plugin redacts the `session` request hooks (`context` / `compaction` / `generate` / `title`), restores tool arguments in `tool.execute.before`, and restores model output from provider responses (`session.http.response`) — including placeholders split across streamed events. It also wraps the AI SDK `LanguageModel` when available (`aisdk.sdk` / `aisdk.language`).
+
 ## Install / Use (local dev)
 
 1. Put this plugin directory in your project (e.g. `./opencode-vibeguard/`).
@@ -57,7 +85,7 @@ You can also pin a version:
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-vibeguard@0.1.0"]
+  "plugin": ["opencode-vibeguard@0.2.0"]
 }
 ```
 

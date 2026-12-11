@@ -25,6 +25,34 @@
 - 形如：`__VG_<CATEGORY>_<hash12>__` 或 `__VG_<CATEGORY>_<hash12>_<N>__`
 - `hash12` 为 `HMAC-SHA256(会话内随机 secret, 原文)` 的 12 位十六进制小写截断（同一会话内稳定、对上游不可逆）
 
+## 支持 OpenCode V2
+
+同一个包入口同时兼容 V1 / V2：
+
+- **OpenCode V2**：默认导出提供 `id` + `setup()`，在配置里使用 `plugins` 数组。
+- **OpenCode V1 >= 1.18.29**：默认导出的 `server()` 返回 V1 hooks。
+- **更老的 V1**：命名导出 `VibeGuardPrivacy` 仍然可用。
+
+V2 配置示例：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-vibeguard"]
+}
+```
+
+本地开发时直接指向包目录：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["./opencode-vibeguard"]
+}
+```
+
+在 V2 中，插件会在 `session` 请求 hooks（`context` / `compaction` / `generate` / `title`）里脱敏，在 `tool.execute.before` 里还原工具参数，并从 provider 响应（`session.http.response`）里还原模型输出——包括被流式切开的占位符；同时也会在可用时包装 AI SDK 的 `LanguageModel`（`aisdk.sdk` / `aisdk.language`）。
+
 ## 安装/使用（本地开发）
 
 1. 把本插件目录放到你的项目里（例如 `./opencode-vibeguard/`）。
@@ -57,7 +85,7 @@
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-vibeguard@0.1.0"]
+  "plugin": ["opencode-vibeguard@0.2.0"]
 }
 ```
 

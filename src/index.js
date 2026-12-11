@@ -4,16 +4,17 @@ import { PlaceholderSession } from "./session.js"
 import { redactText } from "./engine.js"
 import { redactDeep, restoreDeep } from "./deep.js"
 import { restoreText } from "./restore.js"
+import { createV2Plugin } from "./v2.js"
 
 /**
- * OpenCode 插件入口：
+ * OpenCode V1 插件入口：
  * - `experimental.chat.messages.transform`：LLM 请求前对全部消息做脱敏（保证 provider 永远看不到真实值）
  * - `tool.execute.before`：工具执行前还原占位符（保证本机执行拿到真实值）
  *
  * 说明：为了降低误用风险，本插件在“找不到配置文件或 enabled=false”时为 no-op。
  */
 export const VibeGuardPrivacy = async (ctx) => {
-  const config = await loadConfig(ctx.directory)
+  const config = await loadConfig(ctx?.directory ?? process.cwd())
   const debug = Boolean(process.env.OPENCODE_VIBEGUARD_DEBUG) || Boolean(config.debug)
 
   if (debug) {
@@ -141,4 +142,19 @@ export const VibeGuardPrivacy = async (ctx) => {
       restoreDeep(output?.args, session)
     },
   }
+}
+
+const V2Plugin = createV2Plugin()
+
+/**
+ * 默认导出同时兼容 OpenCode V1 与 V2：
+ * - V2（>= 2.0）：读取 id/setup，通过 session/tool/aisdk hooks 工作
+ * - V1（>= 1.18.29）：对象入口支持 server()，返回 V1 hooks
+ * - 更老的 V1：仍可使用命名导出 VibeGuardPrivacy
+ */
+export default {
+  ...V2Plugin,
+  async server(ctx) {
+    return VibeGuardPrivacy(ctx ?? { directory: process.cwd() })
+  },
 }
