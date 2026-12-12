@@ -161,11 +161,19 @@ function createRestoreStream(session, prefix, debug) {
         return
       }
 
-      if (part.type === "text-end" || part.type === "reasoning-end") {
+      if (part.type === "text-end" || part.type === "reasoning-end" || part.type === "tool-input-end") {
         const key = carryKey({ type: part.type.replace(/-end$/, ""), id: part.id })
         const flushed = flushCarry(key, session, carries)
         if (flushed) controller.enqueue(flushed)
         controller.enqueue(part)
+        return
+      }
+
+      if (part.type === "tool-input-delta" && typeof part.delta === "string") {
+        const restored = restoreDelta(part, session, prefix, carries)
+        if (debug) log(`stream tool-input-delta delta=${JSON.stringify(restored.delta)}`)
+        // 参数 delta 由框架累积；hold 的尾巴等 tool-input-end 时再补
+        if (restored.delta !== "") controller.enqueue(restored)
         return
       }
 
@@ -295,12 +303,21 @@ export async function restoreResponseBody(response, session, prefix, debug) {
           }
         }
 
-        // 工具参数里的占位符：完整出现时直接还原（跨 event 的半个参数交给工具执行前兜底）
+        // 工具参数里的占位符经常被切到多个 delta 里，和正文一样用 carry 拼接。
         if (Array.isArray(delta.tool_calls)) {
           for (const call of delta.tool_calls) {
             const args = call?.function?.arguments
             if (typeof args !== "string") continue
-            const restored = restoreText(args, session)
+
+            const callIndex = call.index ?? 0
+            const key = `tool:${index}:${callIndex}`
+            const combined = (carries.get(key) ?? "") + args
+            const hold = partialPlaceholderTail(combined, prefix)
+            const emit = hold ? combined.slice(0, combined.length - hold.length) : combined
+            if (hold) carries.set(key, hold)
+            else carries.delete(key)
+
+            const restored = restoreText(emit, session)
             if (restored !== args) {
               call.function.arguments = restored
               changed = true
@@ -318,6 +335,20 @@ export async function restoreResponseBody(response, session, prefix, debug) {
           if (!carry) continue
           carries.delete(key)
           choice.delta[field] = (typeof choice.delta[field] === "string" ? choice.delta[field] : "") + restoreText(carry, session)
+          changed = true
+        }
+
+        // 工具参数如果直到结束都没闭合，也要把 carry 补成最后一个参数片段
+        for (const key of [...carries.keys()]) {
+          if (!key.startsWith(`tool:${index}:`)) continue
+          const carry = carries.get(key)
+          carries.delete(key)
+          const callIndex = Number(key.split(":")[2] ?? 0)
+          if (!Array.isArray(choice.delta.tool_calls)) choice.delta.tool_calls = []
+          choice.delta.tool_calls.push({
+            index: callIndex,
+            function: { arguments: restoreText(carry, session) },
+          })
           changed = true
         }
       }
