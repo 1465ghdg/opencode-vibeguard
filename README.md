@@ -53,6 +53,8 @@ For a local checkout, point at the package directory:
 
 In V2 the plugin redacts the `session` request hooks (`context` / `compaction` / `generate` / `title`), restores tool arguments in `tool.execute.before`, and restores model output from provider responses (`session.http.response`) — including placeholders split across streamed events. It also wraps the AI SDK `LanguageModel` when available (`aisdk.sdk` / `aisdk.language`).
 
+Both `content` and the reasoning fields used by different providers (`reasoning_content` / `reasoning`) are restored, so thinking output does not keep placeholders.
+
 ## Install / Use (local dev)
 
 1. Put this plugin directory in your project (e.g. `./opencode-vibeguard/`).

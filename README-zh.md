@@ -53,6 +53,8 @@ V2 配置示例：
 
 在 V2 中，插件会在 `session` 请求 hooks（`context` / `compaction` / `generate` / `title`）里脱敏，在 `tool.execute.before` 里还原工具参数，并从 provider 响应（`session.http.response`）里还原模型输出——包括被流式切开的占位符；同时也会在可用时包装 AI SDK 的 `LanguageModel`（`aisdk.sdk` / `aisdk.language`）。
 
+正文与不同 provider 使用的思维链字段（`reasoning_content` / `reasoning`）都会被还原，思维链里不会留下占位符。
+
 ## 安装/使用（本地开发）
 
 1. 把本插件目录放到你的项目里（例如 `./opencode-vibeguard/`）。
