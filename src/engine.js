@@ -44,9 +44,14 @@ function insertCovered(covered, span) {
 /**
  * 对输入文本进行脱敏替换，返回替换后的文本与命中信息。
  * 设计与 VibeGuard 的 redact 引擎一致：处理重叠命中，确保不会把占位符切碎。
+ *
+ * 正则规则额外支持：
+ * - `capture`: 只替换指定捕获组（数字下标或命名组名），用于 `PASSWORD=...` 这类保留字段名的场景
+ * - `validate`: 命中后再做一次校验（Luhn、IBAN mod-97、`net.isIP` 等），不通过则跳过
+ *
  * @param {string} input
- * @param {{ keywords: Array<{value:string,category:string}>, regex: Array<{pattern:string,flags:string,category:string}>, exclude: Set<string> }} patterns
- * @param {{ getOrCreatePlaceholder(original: string, category: string): string }} session
+ * @param {{ keywords: Array<{value:string,category:string}>, regex: Array<{pattern:string,flags:string,category:string,capture?:number|string,validate?:(value:string)=>boolean}>, exclude: Set<string> }} patterns
+ * @param {{ getOrCreatePlaceholder(original: string, category: string): string, lookup?(placeholder: string): string|undefined }} session
  */
 export function redactText(input, patterns, session) {
   const text = String(input ?? "")
@@ -66,21 +71,40 @@ export function redactText(input, patterns, session) {
       const original = text.slice(start, end)
       idx = end
       if (patterns.exclude.has(original)) continue
+      if (typeof session.lookup === "function" && session.lookup(original) !== undefined) continue
       found.push({ start, end, original, category: rule.category })
     }
   }
 
   for (const rule of patterns.regex) {
-    const baseFlags = String(rule.flags ?? "")
-    const flags = baseFlags.includes("g") ? baseFlags : `${baseFlags}g`
+    let flags = String(rule.flags ?? "")
+    if (!flags.includes("g")) flags += "g"
+    // 捕获组下标需要 d 标志；统一加上，兼容没有 capture 的旧规则
+    if (!flags.includes("d")) flags += "d"
     const re = new RegExp(rule.pattern, flags)
     for (const m of text.matchAll(re)) {
       if (!m[0]) continue
-      const start = m.index ?? -1
+      let start = m.index ?? -1
       if (start < 0) continue
-      const end = start + m[0].length
+      let end = start + m[0].length
+
+      if (rule.capture !== undefined && rule.capture !== null) {
+        const indices = m.indices ?? {}
+        const span =
+          typeof rule.capture === "number"
+            ? indices[rule.capture]
+            : indices.groups?.[String(rule.capture)]
+        if (!span) continue
+        start = span[0]
+        end = span[1]
+      }
+
+      if (start < 0 || start >= end) continue
       const original = text.slice(start, end)
+      if (!original) continue
+      if (rule.validate && !rule.validate(original)) continue
       if (patterns.exclude.has(original)) continue
+      if (typeof session.lookup === "function" && session.lookup(original) !== undefined) continue
       found.push({ start, end, original, category: rule.category })
     }
   }

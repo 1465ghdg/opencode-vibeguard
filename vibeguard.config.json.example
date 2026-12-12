@@ -15,7 +15,13 @@
       { "pattern": "(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]+", "category": "GITHUB_TOKEN" },
       { "pattern": "AKIA[0-9A-Z]{16}", "category": "AWS_ACCESS_KEY" }
     ],
-    "builtin": ["email", "china_phone", "china_id", "uuid", "ipv4", "mac"],
+    "builtin": [
+      "email", "china_phone", "china_id", "uuid", "ipv4", "mac",
+      "private_key", "openai_key", "anthropic_key", "github_token", "gitlab_token",
+      "google_api_key", "aws_access_key", "slack_token", "stripe_secret_key",
+      "huggingface_token", "npm_token", "jwt", "ipv6",
+      "wallet_private_key", "env_secret", "basic_auth", "china_bank_card", "iban", "us_ssn", "passport"
+    ],
     "exclude": ["example.com", "localhost", "127.0.0.1", "0.0.0.0"]
   }
 }

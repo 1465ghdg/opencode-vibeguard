@@ -1,6 +1,6 @@
 {
   "name": "opencode-vibeguard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OpenCode 插件：参考 VibeGuard 的占位符格式（__VG_...__）在发送给 LLM 前脱敏、在模型输出中自动还原、在工具执行前还原参数（兼容 OpenCode V1 / V2）",
   "type": "module",
   "main": "./src/index.js",

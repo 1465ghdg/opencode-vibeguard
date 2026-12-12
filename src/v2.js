@@ -4,6 +4,7 @@ import { PlaceholderSession } from "./session.js"
 import { redactText } from "./engine.js"
 import { redactDeep, restoreDeep } from "./deep.js"
 import { restoreText } from "./restore.js"
+import { hasProviderSignature } from "./signature.js"
 
 export const V2_PLUGIN_ID = "opencode-vibeguard"
 
@@ -33,7 +34,16 @@ function redactToolResultValue(value, patterns, session) {
 function redactContentPart(part, patterns, session) {
   if (!part || typeof part !== "object") return
 
-  if (part.type === "text" || part.type === "reasoning") {
+  if (part.type === "text") {
+    if (typeof part.text === "string" && part.text) {
+      part.text = redactText(part.text, patterns, session).text
+    }
+    return
+  }
+
+  // 带厂商签名的 reasoning 不能改写，否则回传时签名会失效
+  if (part.type === "reasoning") {
+    if (hasProviderSignature(part)) return
     if (typeof part.text === "string" && part.text) {
       part.text = redactText(part.text, patterns, session).text
     }

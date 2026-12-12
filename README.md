@@ -87,7 +87,7 @@ You can also pin a version:
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-vibeguard@0.2.0"]
+  "plugin": ["opencode-vibeguard@0.3.0"]
 }
 ```
 
@@ -118,6 +118,53 @@ Config lookup order (first match wins):
 4. Global dir: `~/.config/opencode/vibeguard.config.json`
 
 See `vibeguard.config.json.example` for an example.
+
+## Built-in rules
+
+Every built-in rule is opt-in: list it in `patterns.builtin`. The example config contains the full list, so remove entries you do not want.
+
+General PII:
+
+| Name | Description |
+| --- | --- |
+| `email` | Email addresses |
+| `china_phone` | Mainland China mobile numbers |
+| `china_id` | 18-digit Chinese ID numbers |
+| `uuid` | UUIDs |
+| `ipv4` | IPv4 addresses |
+| `mac` | MAC addresses |
+
+High-confidence credentials:
+
+| Name | Description |
+| --- | --- |
+| `private_key` | PEM private key blocks |
+| `openai_key` | `sk-` / `sk-proj-` / `sk-svcacct-` |
+| `anthropic_key` | `sk-ant-` |
+| `github_token` | `ghp_` / `gho_` / `ghu_` / `ghs_` / `ghr_` / `github_pat_` |
+| `gitlab_token` | `glpat-` |
+| `google_api_key` | `AIza...` |
+| `aws_access_key` | `AKIA...` / `ASIA...` |
+| `slack_token` | `xoxb-` / `xoxp-` and friends |
+| `stripe_secret_key` | `sk_live_` / `rk_live_` |
+| `huggingface_token` | `hf_...` |
+| `npm_token` | `npm_...` |
+| `jwt` | Three-part JWTs |
+
+Context- or checksum-gated rules:
+
+| Name | Description |
+| --- | --- |
+| `ipv6` | Loose candidate + `net.isIP`, supports compressed, IPv4-mapped and `%zone` forms |
+| `wallet_private_key` | Field name + 64 hex chars, avoids transaction hashes |
+| `env_secret` | `PASSWORD=` / `TOKEN=` / `API_KEY=` assignments; masks only the value and keeps quotes |
+| `basic_auth` | `user:password@host` in URLs; masks only the password |
+| `china_bank_card` | 16-19 digit bank cards with Luhn validation |
+| `iban` | IBAN with mod-97 validation |
+| `us_ssn` | US SSN with area/group/serial range checks |
+| `passport` | Passport numbers, gated by `passport` / `护照号` context |
+
+Note: provider-signed reasoning (Anthropic / Gemini, etc.) must not be rewritten or the signature will fail on the next turn. Those parts are left untouched and may still contain plaintext.
 
 ## Tests
 

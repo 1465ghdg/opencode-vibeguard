@@ -4,6 +4,7 @@ import { PlaceholderSession } from "./session.js"
 import { redactText } from "./engine.js"
 import { redactDeep, restoreDeep } from "./deep.js"
 import { restoreText } from "./restore.js"
+import { hasProviderSignature } from "./signature.js"
 import { createV2Plugin } from "./v2.js"
 
 /**
@@ -72,6 +73,7 @@ export const VibeGuardPrivacy = async (ctx) => {
 
           // 推理文本（部分模型/配置会进入 prompt）
           if (part.type === "reasoning") {
+            if (hasProviderSignature(part)) continue
             if (!part.text || typeof part.text !== "string") continue
             const before = part.text
             const after = redactText(before, patterns, session).text

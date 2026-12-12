@@ -87,7 +87,7 @@ V2 配置示例：
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-vibeguard@0.2.0"]
+  "plugin": ["opencode-vibeguard@0.3.0"]
 }
 ```
 
@@ -118,6 +118,53 @@ npm i -D opencode-vibeguard
 4. 全局配置目录：`~/.config/opencode/vibeguard.config.json`
 
 配置结构示例见 `vibeguard.config.json.example`。
+
+## 内置规则
+
+所有内置规则都需要在 `patterns.builtin` 里显式列出才会启用；`vibeguard.config.json.example` 已经给出完整列表，可以按需删减。
+
+通用 PII：
+
+| 名称 | 说明 |
+| --- | --- |
+| `email` | 邮箱地址 |
+| `china_phone` | 中国大陆手机号 |
+| `china_id` | 18 位身份证号 |
+| `uuid` | UUID |
+| `ipv4` | IPv4 地址 |
+| `mac` | MAC 地址 |
+
+高置信度凭据：
+
+| 名称 | 说明 |
+| --- | --- |
+| `private_key` | PEM 私钥块 |
+| `openai_key` | `sk-` / `sk-proj-` / `sk-svcacct-` |
+| `anthropic_key` | `sk-ant-` |
+| `github_token` | `ghp_` / `gho_` / `ghu_` / `ghs_` / `ghr_` / `github_pat_` |
+| `gitlab_token` | `glpat-` |
+| `google_api_key` | `AIza...` |
+| `aws_access_key` | `AKIA...` / `ASIA...` |
+| `slack_token` | `xoxb-` / `xoxp-` 等 |
+| `stripe_secret_key` | `sk_live_` / `rk_live_` |
+| `huggingface_token` | `hf_...` |
+| `npm_token` | `npm_...` |
+| `jwt` | JWT（三段式） |
+
+带上下文或校验的规则：
+
+| 名称 | 说明 |
+| --- | --- |
+| `ipv6` | 宽松候选 + `net.isIP` 校验，支持压缩、IPv4-mapped、`%zone` |
+| `wallet_private_key` | 字段名 + 64 位 hex，避免误伤交易哈希 |
+| `env_secret` | `PASSWORD=` / `TOKEN=` / `API_KEY=` 等赋值，只遮值并保留引号 |
+| `basic_auth` | URL 里的 `user:password@host`，只遮密码 |
+| `china_bank_card` | 16-19 位银行卡，Luhn 校验 |
+| `iban` | IBAN，mod-97 校验 |
+| `us_ssn` | 美国 SSN，校验 area/group/serial 区间 |
+| `passport` | 护照号，需要 `passport` / `护照号` 等字段上下文 |
+
+注意：带厂商签名的思维链（Anthropic / Gemini 等）不能改写，否则回传时签名会失效；这类内容会保持原样，可能包含明文。
 
 ## 测试
 

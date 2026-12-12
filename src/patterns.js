@@ -1,3 +1,5 @@
+import { isIP } from "node:net"
+
 function sanitizeCategory(input) {
   const raw = String(input ?? "").trim()
   if (!raw) return "TEXT"
@@ -33,15 +35,265 @@ function peelInlineFlags(pattern, flags) {
   return { pattern: p, flags: f }
 }
 
+function digitsOnly(value) {
+  return String(value ?? "").replace(/[\s-]/g, "")
+}
+
+/** 银行卡 Luhn 校验；只接受 16-19 位，且不以 0 开头。 */
+function isValidBankCard(value) {
+  const digits = digitsOnly(value)
+  if (!/^\d{16,19}$/.test(digits)) return false
+  if (digits.startsWith("0")) return false
+
+  let sum = 0
+  let double = false
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let n = digits.charCodeAt(i) - 48
+    if (double) {
+      n *= 2
+      if (n > 9) n -= 9
+    }
+    sum += n
+    double = !double
+  }
+  return sum % 10 === 0
+}
+
+/** IBAN mod-97 校验（允许空格分组）。 */
+function isValidIban(value) {
+  const iban = String(value ?? "").replace(/\s+/g, "").toUpperCase()
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false
+
+  const rearranged = iban.slice(4) + iban.slice(0, 4)
+  let remainder = 0
+  for (const ch of rearranged) {
+    const chunk = ch >= "0" && ch <= "9" ? ch : String(ch.charCodeAt(0) - 55)
+    for (const digit of chunk) remainder = (remainder * 10 + Number(digit)) % 97
+  }
+  return remainder === 1
+}
+
+/** 美国 SSN 基础区间校验：排除 000/666/900+、00 组、0000 序号。 */
+function isValidSsn(value) {
+  const match = /^(\d{3})-(\d{2})-(\d{4})$/.exec(String(value ?? ""))
+  if (!match) return false
+  const area = Number(match[1])
+  const group = Number(match[2])
+  const serial = Number(match[3])
+  if (area === 0 || area === 666 || area >= 900) return false
+  if (group === 0 || serial === 0) return false
+  return true
+}
+
+/**
+ * IPv6 用“宽松候选 + net.isIP 校验”而不是一条巨型正则：
+ * - 候选至少包含一个数字，避免把 C++/Rust 的 `a::b`、`std::vector` 当成地址
+ * - 支持完整 8 段、`::` 压缩、IPv4-mapped、以及 `%zone`（zone 不参与校验）
+ */
+function isValidIpv6(value) {
+  const address = String(value ?? "").split("%")[0]
+  return isIP(address) === 6
+}
+
 /**
  * 内置规则：从 VibeGuard 的 builtin 规则移植（做了 JS 兼容调整）。
  * 目标是“低配置成本 + 尽量覆盖”，不追求 100% 精准。
+ *
+ * 说明：
+ * - 规则全部 opt-in，需要在 `patterns.builtin` 里显式列出
+ * - `capture` 只替换捕获组，用于保留 `PASSWORD=` 这样的字段名
+ * - `validate` 用于 Luhn / IBAN / SSN / IPv6 的二次校验
  */
 const BUILTIN = new Map([
   [
+    "private_key",
+    {
+      pattern: String.raw`-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----`,
+      flags: "",
+      category: "PRIVATE_KEY",
+    },
+  ],
+  [
+    "openai_key",
+    {
+      // 排除 Anthropic 的 sk-ant-；兼容 sk-proj- / sk-svcacct-
+      pattern: String.raw`\bsk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b`,
+      flags: "",
+      category: "OPENAI_KEY",
+    },
+  ],
+  [
+    "anthropic_key",
+    {
+      pattern: String.raw`\bsk-ant-[A-Za-z0-9_-]{20,}\b`,
+      flags: "",
+      category: "ANTHROPIC_KEY",
+    },
+  ],
+  [
+    "github_token",
+    {
+      pattern: String.raw`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`,
+      flags: "",
+      category: "GITHUB_TOKEN",
+    },
+  ],
+  [
+    "gitlab_token",
+    {
+      pattern: String.raw`\bglpat-[A-Za-z0-9_-]{20,}\b`,
+      flags: "",
+      category: "GITLAB_TOKEN",
+    },
+  ],
+  [
+    "google_api_key",
+    {
+      pattern: String.raw`\bAIza[0-9A-Za-z_-]{35}\b`,
+      flags: "",
+      category: "GOOGLE_API_KEY",
+    },
+  ],
+  [
+    "aws_access_key",
+    {
+      pattern: String.raw`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`,
+      flags: "",
+      category: "AWS_ACCESS_KEY",
+    },
+  ],
+  [
+    "slack_token",
+    {
+      pattern: String.raw`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`,
+      flags: "",
+      category: "SLACK_TOKEN",
+    },
+  ],
+  [
+    "stripe_secret_key",
+    {
+      // 只收 secret / restricted key；publishable key（pk_live_）是公开的
+      pattern: String.raw`\b(?:sk|rk)_live_[0-9A-Za-z]{16,}\b`,
+      flags: "",
+      category: "STRIPE_KEY",
+    },
+  ],
+  [
+    "huggingface_token",
+    {
+      pattern: String.raw`\bhf_[A-Za-z0-9]{20,}\b`,
+      flags: "",
+      category: "HF_TOKEN",
+    },
+  ],
+  [
+    "npm_token",
+    {
+      pattern: String.raw`\bnpm_[A-Za-z0-9]{20,}\b`,
+      flags: "",
+      category: "NPM_TOKEN",
+    },
+  ],
+  [
+    "jwt",
+    {
+      pattern: String.raw`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`,
+      flags: "",
+      category: "JWT",
+    },
+  ],
+  [
+    "ipv6",
+    {
+      // 候选里允许点号，才能覆盖 ::ffff:192.0.2.1；最终由 net.isIP 判定
+      pattern: String.raw`(?<![0-9A-Fa-f:.])(?=[0-9A-Fa-f:.]*\d)[0-9A-Fa-f:]+(?:\.[0-9A-Fa-f:]+)*(?![0-9A-Fa-f:.])`,
+      flags: "",
+      category: "IPV6",
+      validate: isValidIpv6,
+    },
+  ],
+  [
+    "wallet_private_key",
+    {
+      // 只匹配字段名旁边的 64 位 hex，避免把交易哈希/校验值也遮掉
+      pattern: String.raw`(?i)\b(?:private[_-]?key|wallet[_-]?private[_-]?key|secret[_-]?key)\b["']?\s*[:=]\s*["']?(?<value>(?:0x)?[0-9a-f]{64})["']?`,
+      flags: "",
+      category: "WALLET_KEY",
+      capture: "value",
+    },
+  ],
+  [
+    "env_secret",
+    [
+      {
+        // JSON / YAML / shell 的带引号值：只遮引号内部，保留 JSON 语法
+        pattern: String.raw`(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|CREDENTIAL|AUTHORIZATION)[A-Z0-9_]*["']?\s*[:=]\s*["'](?<value>[^"'\n]+)["']`,
+        flags: "",
+        category: "SECRET",
+        capture: "value",
+      },
+      {
+        // .env / shell 的裸值
+        pattern: String.raw`(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|CREDENTIAL|AUTHORIZATION)[A-Z0-9_]*["']?\s*[:=]\s*(?<value>[^\s"',;]+)`,
+        flags: "",
+        category: "SECRET",
+        capture: "value",
+      },
+    ],
+  ],
+  [
+    "basic_auth",
+    {
+      // http://user:password@host —— 只遮密码
+      pattern: String.raw`(?<=:\/\/)[^\/\s:@]+:(?<value>[^\/\s@]+)(?=@)`,
+      flags: "",
+      category: "BASIC_AUTH",
+      capture: "value",
+    },
+  ],
+  [
+    "china_bank_card",
+    {
+      pattern: String.raw`(?<!\d)(?:\d[ -]?){15,18}\d(?!\d)`,
+      flags: "",
+      category: "CHINA_BANK_CARD",
+      validate: isValidBankCard,
+    },
+  ],
+  [
+    "iban",
+    {
+      pattern: String.raw`(?<![A-Z0-9])(?:[A-Z]{2}\d{2}[ ]?(?:[A-Z0-9]{4}[ ]?){2,7}(?:[A-Z0-9]{1,3})?)(?![A-Z0-9])`,
+      flags: "i",
+      category: "IBAN",
+      validate: isValidIban,
+    },
+  ],
+  [
+    "us_ssn",
+    {
+      pattern: String.raw`(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)`,
+      flags: "",
+      category: "US_SSN",
+      validate: isValidSsn,
+    },
+  ],
+  [
+    "passport",
+    {
+      // 字段名上下文 + 至少一位数字，避免把 "passport application" 当成号码
+      pattern: String.raw`(?i)(?:passport(?:\s*(?:no\.?|number|#))?|护照(?:号|号码)?)\s*[:=]?\s*["']?(?=[A-Za-z0-9]{0,11}\d)(?<value>[A-Za-z0-9]{6,12})["']?`,
+      flags: "",
+      category: "PASSPORT",
+      capture: "value",
+    },
+  ],
+  [
     "email",
     {
-      pattern: String.raw`[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`,
+      // URL authority（https://user:pass@host）里的 userinfo 不按 email 处理，避免密码被拆成多段
+      pattern: String.raw`(?<!:\/\/[^\/\s]{1,64})[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`,
       flags: "i",
       category: "EMAIL",
     },
@@ -117,15 +369,25 @@ export function buildPatternSet(patterns) {
     const category = sanitizeCategory(x.category)
     const flags = typeof x.flags === "string" ? x.flags : ""
     const peeled = peelInlineFlags(pattern, flags)
-    regexRules.push({ pattern: peeled.pattern, flags: peeled.flags, category })
+    const rule = { pattern: peeled.pattern, flags: peeled.flags, category }
+    if (typeof x.capture === "number" || typeof x.capture === "string") rule.capture = x.capture
+    regexRules.push(rule)
   }
 
   for (const name of builtin) {
     const key = String(name ?? "").trim()
     if (!key) continue
-    const rule = BUILTIN.get(key)
-    if (!rule) continue
-    regexRules.push({ pattern: rule.pattern, flags: rule.flags, category: rule.category })
+    const entry = BUILTIN.get(key)
+    if (!entry) continue
+    const rules = Array.isArray(entry) ? entry : [entry]
+    for (const rule of rules) {
+      if (!rule || typeof rule !== "object") continue
+      const peeled = peelInlineFlags(rule.pattern, rule.flags)
+      const item = { pattern: peeled.pattern, flags: peeled.flags, category: rule.category }
+      if (rule.capture !== undefined) item.capture = rule.capture
+      if (typeof rule.validate === "function") item.validate = rule.validate
+      regexRules.push(item)
+    }
   }
 
   const excludeSet = new Set(exclude.map((x) => String(x ?? "")))
@@ -136,4 +398,3 @@ export function buildPatternSet(patterns) {
     exclude: excludeSet,
   }
 }
-
