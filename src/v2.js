@@ -177,6 +177,28 @@ function createRestoreStream(session, prefix, debug) {
         return
       }
 
+      if (part.type === "tool-call" && part.input && typeof part.input === "object") {
+        // 有些 provider 不逐段发 tool-input-delta，而是直接给解析好的 input。
+        const before = JSON.stringify(part.input)
+        restoreDeep(part.input, session)
+        if (debug && JSON.stringify(part.input) !== before) log("stream tool-call input 已还原")
+        controller.enqueue(part)
+        return
+      }
+
+      if (part.type === "tool-result" && part.result && typeof part.result === "object") {
+        const result = part.result
+        if (result.type === "content" && Array.isArray(result.value)) {
+          for (const item of result.value) {
+            if (item?.type === "text" && typeof item.text === "string") item.text = restoreText(item.text, session)
+          }
+        } else if ("value" in result && result.value && typeof result.value === "object") {
+          restoreDeep(result.value, session)
+        }
+        controller.enqueue(part)
+        return
+      }
+
       if (part.type === "finish" || part.type === "error") {
         for (const key of [...carries.keys()]) {
           const flushed = flushCarry(key, session, carries)
