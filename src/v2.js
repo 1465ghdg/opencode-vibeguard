@@ -317,6 +317,8 @@ export async function restoreResponseBody(response, session, prefix, debug) {
             if (hold) carries.set(key, hold)
             else carries.delete(key)
 
+            // 即使这一段没有完整占位符，也要把 hold 的尾巴从 delta 里去掉，
+            // 否则框架累积的原始参数里会残留半个占位符，预览就会露出来。
             const restored = restoreText(emit, session)
             if (restored !== args) {
               call.function.arguments = restored
