@@ -277,7 +277,9 @@ export async function restoreResponseBody(response, session, prefix, debug) {
       const delta = choice?.delta
 
       if (delta && typeof delta === "object") {
-        for (const field of ["content", "reasoning_content"]) {
+        // @ai-sdk/openai-compatible 读取的是 `reasoning_content ?? reasoning`，
+        // 不同网关会返回不同字段，两个都要还原。
+        for (const field of ["content", "reasoning_content", "reasoning"]) {
           if (typeof delta[field] !== "string") continue
           const key = `${index}:${field}`
           const combined = (carries.get(key) ?? "") + delta[field]
@@ -310,7 +312,7 @@ export async function restoreResponseBody(response, session, prefix, debug) {
       // 结束事件：把最后一个 event 里没闭合的占位符尾巴补回去
       if (choice.finish_reason !== null && choice.finish_reason !== undefined) {
         if (!choice.delta || typeof choice.delta !== "object") choice.delta = {}
-        for (const field of ["content", "reasoning_content"]) {
+        for (const field of ["content", "reasoning_content", "reasoning"]) {
           const key = `${index}:${field}`
           const carry = carries.get(key)
           if (!carry) continue
@@ -325,6 +327,14 @@ export async function restoreResponseBody(response, session, prefix, debug) {
         const restored = restoreText(choice.message.content, session)
         if (restored !== choice.message.content) {
           choice.message.content = restored
+          changed = true
+        }
+      }
+      for (const field of ["reasoning_content", "reasoning"]) {
+        if (typeof choice?.message?.[field] !== "string") continue
+        const restored = restoreText(choice.message[field], session)
+        if (restored !== choice.message[field]) {
+          choice.message[field] = restored
           changed = true
         }
       }
