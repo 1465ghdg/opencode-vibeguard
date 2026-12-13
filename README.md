@@ -25,13 +25,9 @@ Placeholder format (aligned with VibeGuard):
 - Shape: `__VG_<CATEGORY>_<hash12>__` or `__VG_<CATEGORY>_<hash12>_<N>__`
 - `hash12` is the first 12 hex chars of `HMAC-SHA256(session-random secret, original)`, stable within a session and irreversible to the provider
 
-## OpenCode V2 support
+## Requires OpenCode V2
 
-The same package entrypoint supports both V1 and V2:
-
-- **OpenCode V2**: the default export exposes `id` + `setup()`; use the `plugins` array in config.
-- **OpenCode V1 >= 1.18.29**: the default export's `server()` returns V1 hooks.
-- **Older V1**: the named export `VibeGuardPrivacy` still works.
+This plugin only supports OpenCode V2 (>= 2.0). The default export exposes `id` + `setup()` and is loaded through the `plugins` array.
 
 V2 config example:
 
@@ -63,7 +59,7 @@ Both `content` and the reasoning fields used by different providers (`reasoning_
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["file://./opencode-vibeguard/src/index.js"]
+  "plugins": ["./opencode-vibeguard"]
 }
 ```
 
@@ -78,7 +74,7 @@ Reference the package name in `opencode.json` (OpenCode will auto-install it on 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-vibeguard"]
+  "plugins": ["opencode-vibeguard"]
 }
 ```
 
@@ -87,7 +83,7 @@ You can also pin a version:
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-vibeguard@0.3.0"]
+  "plugins": ["opencode-vibeguard@0.4.0"]
 }
 ```
 
@@ -99,12 +95,12 @@ npm i -D opencode-vibeguard
 # or: bun add -d opencode-vibeguard
 ```
 
-If you prefer to load from your local `node_modules`, use a `file://` plugin path:
+If you prefer to load from your local `node_modules`, point at the package directory:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["file://./node_modules/opencode-vibeguard/src/index.js"]
+  "plugins": ["./node_modules/opencode-vibeguard"]
 }
 ```
 

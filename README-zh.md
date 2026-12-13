@@ -25,13 +25,9 @@
 - 形如：`__VG_<CATEGORY>_<hash12>__` 或 `__VG_<CATEGORY>_<hash12>_<N>__`
 - `hash12` 为 `HMAC-SHA256(会话内随机 secret, 原文)` 的 12 位十六进制小写截断（同一会话内稳定、对上游不可逆）
 
-## 支持 OpenCode V2
+## 要求 OpenCode V2
 
-同一个包入口同时兼容 V1 / V2：
-
-- **OpenCode V2**：默认导出提供 `id` + `setup()`，在配置里使用 `plugins` 数组。
-- **OpenCode V1 >= 1.18.29**：默认导出的 `server()` 返回 V1 hooks。
-- **更老的 V1**：命名导出 `VibeGuardPrivacy` 仍然可用。
+本插件只支持 OpenCode V2（>= 2.0），默认导出提供 `id` + `setup()`，在配置里通过 `plugins` 数组加载。
 
 V2 配置示例：
 
@@ -63,7 +59,7 @@ V2 配置示例：
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["file://./opencode-vibeguard/src/index.js"]
+  "plugins": ["./opencode-vibeguard"]
 }
 ```
 
@@ -78,7 +74,7 @@ V2 配置示例：
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-vibeguard"]
+  "plugins": ["opencode-vibeguard"]
 }
 ```
 
@@ -87,7 +83,7 @@ V2 配置示例：
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-vibeguard@0.3.0"]
+  "plugins": ["opencode-vibeguard@0.4.0"]
 }
 ```
 
@@ -99,12 +95,12 @@ npm i -D opencode-vibeguard
 # 或：bun add -d opencode-vibeguard
 ```
 
-如果你希望直接从项目本地的 `node_modules` 加载，可用 `file://` 路径：
+如果你希望直接从项目本地的 `node_modules` 加载，可以指向包目录：
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["file://./node_modules/opencode-vibeguard/src/index.js"]
+  "plugins": ["./node_modules/opencode-vibeguard"]
 }
 ```
 

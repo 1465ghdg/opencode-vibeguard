@@ -1,3 +1,9 @@
+/**
+ * OpenCode V2 插件入口。
+ *
+ * 只支持 OpenCode V2（>= 2.0）：默认导出提供 `id` + `setup()`，
+ * 在配置里通过 `plugins` 数组加载。
+ */
 import { loadConfig } from "./config.js"
 import { buildPatternSet } from "./patterns.js"
 import { PlaceholderSession } from "./session.js"
@@ -5,158 +11,641 @@ import { redactText } from "./engine.js"
 import { redactDeep, restoreDeep } from "./deep.js"
 import { restoreText } from "./restore.js"
 import { hasProviderSignature } from "./signature.js"
-import { createV2Plugin } from "./v2.js"
+
+export const V2_PLUGIN_ID = "opencode-vibeguard"
+
+/** OpenCode V2 的 session hook 中需要统一脱敏的请求类型。 */
+const REQUEST_HOOKS = ["context", "compaction", "generate", "title"]
+
+function log(message) {
+  console.log(`[opencode-vibeguard] ${message}`)
+}
+
+function warn(message, error) {
+  console.warn(`[opencode-vibeguard] ${message}`, error)
+}
+
+function redactString(value, patterns, session) {
+  if (typeof value !== "string" || !value) return value
+  return redactText(value, patterns, session).text
+}
+
+/** 递归处理 tool-result 的 value（string / json / error / content 四种形态）。 */
+function redactToolResultValue(value, patterns, session) {
+  if (typeof value === "string") return redactString(value, patterns, session)
+  if (value && typeof value === "object") redactDeep(value, patterns, session)
+  return value
+}
+
+function redactContentPart(part, patterns, session) {
+  if (!part || typeof part !== "object") return
+
+  if (part.type === "text") {
+    if (typeof part.text === "string" && part.text) {
+      part.text = redactText(part.text, patterns, session).text
+    }
+    return
+  }
+
+  // 带厂商签名的 reasoning 不能改写，否则回传时签名会失效
+  if (part.type === "reasoning") {
+    if (hasProviderSignature(part)) return
+    if (typeof part.text === "string" && part.text) {
+      part.text = redactText(part.text, patterns, session).text
+    }
+    return
+  }
+
+  // V2 的工具调用参数（模型输出的 input，下一轮会回传给 provider）
+  if (part.type === "tool-call") {
+    if (part.input && typeof part.input === "object") redactDeep(part.input, patterns, session)
+    return
+  }
+
+  // V2 的工具结果（role: "tool" 的消息内容）
+  if (part.type === "tool-result") {
+    const result = part.result
+    if (!result || typeof result !== "object") return
+    if (result.type === "content" && Array.isArray(result.value)) {
+      for (const item of result.value) {
+        if (item?.type === "text" && typeof item.text === "string") {
+          item.text = redactText(item.text, patterns, session).text
+        }
+      }
+      return
+    }
+    if ("value" in result) {
+      result.value = redactToolResultValue(result.value, patterns, session)
+    }
+  }
+}
 
 /**
- * OpenCode V1 插件入口：
- * - `experimental.chat.messages.transform`：LLM 请求前对全部消息做脱敏（保证 provider 永远看不到真实值）
- * - `tool.execute.before`：工具执行前还原占位符（保证本机执行拿到真实值）
- *
- * 说明：为了降低误用风险，本插件在“找不到配置文件或 enabled=false”时为 no-op。
+ * 对 V2 请求里的 system / messages 做脱敏（原地修改）。
+ * V2 使用 AI SDK 风格的 message：{ role, content: Part[] }。
  */
-export const VibeGuardPrivacy = async (ctx) => {
-  const config = await loadConfig(ctx?.directory ?? process.cwd())
-  const debug = Boolean(process.env.OPENCODE_VIBEGUARD_DEBUG) || Boolean(config.debug)
-
-  if (debug) {
-    const from = config.loadedFrom ? config.loadedFrom : "未找到（插件将 no-op）"
-    console.log(`[opencode-vibeguard] 配置：${from} enabled=${config.enabled}`)
+export function redactRequest(event, patterns, session) {
+  if (Array.isArray(event?.system)) {
+    for (const part of event.system) {
+      if (part?.type === "text" && typeof part.text === "string" && part.text) {
+        part.text = redactText(part.text, patterns, session).text
+      }
+    }
   }
 
-  if (!config.enabled) return {}
+  if (!Array.isArray(event?.messages)) return
 
-  const patterns = buildPatternSet(config.patterns)
-  const sessions = new Map()
+  for (const message of event.messages) {
+    const content = message?.content
+    if (!Array.isArray(content)) continue
+    for (const part of content) redactContentPart(part, patterns, session)
+  }
+}
 
-  const getSession = (sessionID) => {
-    const key = String(sessionID ?? "")
-    if (!key) return null
-    const existing = sessions.get(key)
-    if (existing) return existing
-    const created = new PlaceholderSession({
-      prefix: config.prefix,
-      ttlMs: config.ttlMs,
-      maxMappings: config.maxMappings,
+/**
+ * 判断文本末尾是否可能是被流式切开的半个占位符。
+ * 返回需要保留到下一段 delta 的尾部字符串。
+ */
+export function partialPlaceholderTail(text, prefix) {
+  if (!text) return ""
+
+  const p = String(prefix || "__VG_")
+  let hold = ""
+
+  // 结尾是占位符前缀的一部分，例如 "_"、"__"、"__V"
+  for (let len = Math.min(p.length - 1, text.length); len > 0; len--) {
+    if (p.startsWith(text.slice(-len))) {
+      hold = text.slice(-len)
+      break
+    }
+  }
+
+  const idx = text.lastIndexOf(p)
+  if (idx !== -1) {
+    const tail = text.slice(idx)
+    // 已经闭合的完整占位符：不需要保留（否则会误留末尾的 "__"）
+    if (tail.endsWith("__")) return ""
+    const body = tail.slice(p.length)
+    if (tail.length <= 128 && /^[A-Za-z0-9_]*$/.test(body)) return tail
+  }
+
+  return hold
+}
+
+function carryKey(part) {
+  const type = String(part.type ?? "").replace(/-delta$/, "")
+  return `${type}:${part.id ?? ""}`
+}
+
+function restoreDelta(part, session, prefix, carries) {
+  const key = carryKey(part)
+  const combined = (carries.get(key) ?? "") + part.delta
+  const hold = partialPlaceholderTail(combined, prefix)
+  const emit = hold ? combined.slice(0, combined.length - hold.length) : combined
+  if (hold) carries.set(key, hold)
+  else carries.delete(key)
+  return { ...part, delta: restoreText(emit, session) }
+}
+
+function flushCarry(key, session, carries) {
+  const value = carries.get(key)
+  if (!value) return null
+  carries.delete(key)
+  const [type, id] = key.split(":")
+  return { type: `${type}-delta`, id: id || undefined, delta: restoreText(value, session) }
+}
+
+/**
+ * 把 LanguageModelV3 的流式输出包一层：文本/推理 delta 中的占位符在进入
+ * OpenCode 之前就还原，避免思维链和正文里残留占位符。
+ */
+function createRestoreStream(session, prefix, debug) {
+  const carries = new Map()
+
+  return new TransformStream({
+    transform(part, controller) {
+      if (!part || typeof part !== "object") {
+        controller.enqueue(part)
+        return
+      }
+
+      if ((part.type === "text-delta" || part.type === "reasoning-delta") && typeof part.delta === "string") {
+        const restored = restoreDelta(part, session, prefix, carries)
+        if (debug) log(`stream ${part.type} delta=${JSON.stringify(restored.delta)}`)
+        // 只保留需要等待下一段补全的尾部；空 delta 不发送
+        if (restored.delta !== "") controller.enqueue(restored)
+        return
+      }
+
+      if (part.type === "text-end" || part.type === "reasoning-end" || part.type === "tool-input-end") {
+        const key = carryKey({ type: part.type.replace(/-end$/, ""), id: part.id })
+        const flushed = flushCarry(key, session, carries)
+        if (flushed) controller.enqueue(flushed)
+        controller.enqueue(part)
+        return
+      }
+
+      if (part.type === "tool-input-delta" && typeof part.delta === "string") {
+        const restored = restoreDelta(part, session, prefix, carries)
+        if (debug) log(`stream tool-input-delta delta=${JSON.stringify(restored.delta)}`)
+        // 参数 delta 由框架累积；hold 的尾巴等 tool-input-end 时再补
+        if (restored.delta !== "") controller.enqueue(restored)
+        return
+      }
+
+      if (part.type === "tool-call" && part.input && typeof part.input === "object") {
+        // 有些 provider 不逐段发 tool-input-delta，而是直接给解析好的 input。
+        const before = JSON.stringify(part.input)
+        restoreDeep(part.input, session)
+        if (debug && JSON.stringify(part.input) !== before) log("stream tool-call input 已还原")
+        controller.enqueue(part)
+        return
+      }
+
+      if (part.type === "tool-result" && part.result && typeof part.result === "object") {
+        const result = part.result
+        if (result.type === "content" && Array.isArray(result.value)) {
+          for (const item of result.value) {
+            if (item?.type === "text" && typeof item.text === "string") item.text = restoreText(item.text, session)
+          }
+        } else if ("value" in result && result.value && typeof result.value === "object") {
+          restoreDeep(result.value, session)
+        }
+        controller.enqueue(part)
+        return
+      }
+
+      if (part.type === "finish" || part.type === "error") {
+        for (const key of [...carries.keys()]) {
+          const flushed = flushCarry(key, session, carries)
+          if (flushed) controller.enqueue(flushed)
+        }
+      }
+
+      controller.enqueue(part)
+    },
+    flush(controller) {
+      for (const key of [...carries.keys()]) {
+        const flushed = flushCarry(key, session, carries)
+        if (flushed) controller.enqueue(flushed)
+      }
+    },
+  })
+}
+
+function restoreGenerateResult(result, session) {
+  if (!result || typeof result !== "object" || !Array.isArray(result.content)) return result
+  for (const part of result.content) {
+    if ((part?.type === "text" || part?.type === "reasoning") && typeof part.text === "string") {
+      part.text = restoreText(part.text, session)
+    }
+  }
+  return result
+}
+
+/** 递归还原 JSON 里所有字符串字段中的占位符（用于非流式响应）。 */
+function restoreJSONStrings(value, session) {
+  let changed = false
+
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return
+    for (const key of Object.keys(node)) {
+      const item = node[key]
+      if (typeof item === "string") {
+        const restored = restoreText(item, session)
+        if (restored !== item) {
+          node[key] = restored
+          changed = true
+        }
+      } else if (item && typeof item === "object") {
+        walk(item)
+      }
+    }
+  }
+
+  walk(value)
+  return changed
+}
+
+/**
+ * 还原 OpenAI-compatible SSE 响应中的占位符。
+ *
+ * V2 对 `aisdk:` 包会直接构造模型（不触发 aisdk.language/sdk hook），
+ * `session.http.response` 是唯一稳定的输出入口。这里按 SSE event 解析
+ * JSON，并在 content / reasoning_content 的 delta 上做跨 event 的占位符
+ * 拼接与还原；工具调用参数由 tool.execute.before 兜底还原。
+ */
+export async function restoreResponseBody(response, session, prefix, debug) {
+  if (!response || !response.body) return response
+
+  const contentType = response.headers.get("content-type") ?? ""
+
+  if (contentType.includes("application/json")) {
+    const text = await response.text()
+    let json
+    try {
+      json = JSON.parse(text)
+    } catch {
+      return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers })
+    }
+
+    const restored = restoreJSONStrings(json, session)
+    if (debug && restored) log("http.response 已还原模型输出中的占位符")
+
+    const headers = new Headers(response.headers)
+    headers.delete("content-length")
+    headers.delete("content-encoding")
+
+    return new Response(JSON.stringify(json), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
     })
-    sessions.set(key, created)
-    return created
   }
 
-  return {
-    "experimental.chat.messages.transform": async (_input, output) => {
-      const msgs = output?.messages
-      if (!Array.isArray(msgs) || msgs.length === 0) return
+  if (!contentType.includes("text/event-stream")) return response
 
-      const sessionID = msgs[0]?.info?.sessionID ?? msgs[0]?.parts?.[0]?.sessionID
-      const session = getSession(sessionID)
-      if (!session) return
+  const headers = new Headers(response.headers)
+  // 替换后长度会变化；让运行时重新计算，避免 content-length 不匹配
+  headers.delete("content-length")
+  headers.delete("content-encoding")
 
-      session.cleanup()
+  const carries = new Map()
+  const decoder = new TextDecoder()
+  let buffer = ""
 
-      let changedTextParts = 0
+  const restoreChoice = (json) => {
+    if (!json || !Array.isArray(json.choices)) return false
+    let changed = false
 
-      for (const msg of msgs) {
-        const parts = Array.isArray(msg?.parts) ? msg.parts : []
-        for (const part of parts) {
-          if (!part) continue
+    for (const choice of json.choices) {
+      const index = choice?.index ?? 0
+      const delta = choice?.delta
 
-          // 普通文本（用户/助手）
-          if (part.type === "text") {
-            if (part.ignored) continue
-            if (!part.text || typeof part.text !== "string") continue
-            const before = part.text
-            const after = redactText(before, patterns, session).text
-            if (after !== before) changedTextParts++
-            part.text = after
-            continue
+      if (delta && typeof delta === "object") {
+        // @ai-sdk/openai-compatible 读取的是 `reasoning_content ?? reasoning`，
+        // 不同网关会返回不同字段，两个都要还原。
+        for (const field of ["content", "reasoning_content", "reasoning"]) {
+          if (typeof delta[field] !== "string") continue
+          const key = `${index}:${field}`
+          const combined = (carries.get(key) ?? "") + delta[field]
+          const hold = partialPlaceholderTail(combined, prefix)
+          const emit = hold ? combined.slice(0, combined.length - hold.length) : combined
+          if (hold) carries.set(key, hold)
+          else carries.delete(key)
+
+          const restored = restoreText(emit, session)
+          if (restored !== delta[field]) {
+            delta[field] = restored
+            changed = true
           }
+        }
 
-          // 推理文本（部分模型/配置会进入 prompt）
-          if (part.type === "reasoning") {
-            if (hasProviderSignature(part)) continue
-            if (!part.text || typeof part.text !== "string") continue
-            const before = part.text
-            const after = redactText(before, patterns, session).text
-            if (after !== before) changedTextParts++
-            part.text = after
-            continue
-          }
+        // 工具参数里的占位符经常被切到多个 delta 里，和正文一样用 carry 拼接。
+        if (Array.isArray(delta.tool_calls)) {
+          for (const call of delta.tool_calls) {
+            const args = call?.function?.arguments
+            if (typeof args !== "string") continue
 
-          // 工具调用/输出：最常见的泄漏来源（例如读取 .env）
-          if (part.type === "tool") {
-            const state = part.state
-            if (!state || typeof state !== "object") continue
+            const callIndex = call.index ?? 0
+            const key = `tool:${index}:${callIndex}`
+            const combined = (carries.get(key) ?? "") + args
+            const hold = partialPlaceholderTail(combined, prefix)
+            const emit = hold ? combined.slice(0, combined.length - hold.length) : combined
+            if (hold) carries.set(key, hold)
+            else carries.delete(key)
 
-            // 统一把工具输入也做深度脱敏：真实执行的 args 会包含明文（由 tool.execute.before 还原），
-            // 如果不在这里再脱敏一次，后续回合会把明文 args 带给 LLM。
-            if (state.input && typeof state.input === "object") {
-              redactDeep(state.input, patterns, session)
-            }
-
-            if (state.status === "completed" && typeof state.output === "string") {
-              const before = state.output
-              const after = redactText(before, patterns, session).text
-              if (after !== before) changedTextParts++
-              state.output = after
-              continue
-            }
-            if (state.status === "error" && typeof state.error === "string") {
-              const before = state.error
-              const after = redactText(before, patterns, session).text
-              if (after !== before) changedTextParts++
-              state.error = after
-              continue
-            }
-            if (state.status === "pending" && typeof state.raw === "string") {
-              const before = state.raw
-              const after = redactText(before, patterns, session).text
-              if (after !== before) changedTextParts++
-              state.raw = after
-              continue
+            // 即使这一段没有完整占位符，也要把 hold 的尾巴从 delta 里去掉，
+            // 否则框架累积的原始参数里会残留半个占位符，预览就会露出来。
+            const restored = restoreText(emit, session)
+            if (restored !== args) {
+              call.function.arguments = restored
+              changed = true
             }
           }
         }
       }
 
-      if (debug && changedTextParts > 0) {
-        console.log(`[opencode-vibeguard] 本次请求前脱敏：已修改 ${changedTextParts} 处文本片段`)
-      }
-    },
+      // 结束事件：把最后一个 event 里没闭合的占位符尾巴补回去
+      if (choice.finish_reason !== null && choice.finish_reason !== undefined) {
+        if (!choice.delta || typeof choice.delta !== "object") choice.delta = {}
+        for (const field of ["content", "reasoning_content", "reasoning"]) {
+          const key = `${index}:${field}`
+          const carry = carries.get(key)
+          if (!carry) continue
+          carries.delete(key)
+          choice.delta[field] = (typeof choice.delta[field] === "string" ? choice.delta[field] : "") + restoreText(carry, session)
+          changed = true
+        }
 
-    "experimental.text.complete": async (input, output) => {
-      if (!output || typeof output !== "object") return
-      if (typeof output.text !== "string" || !output.text) return
-      const session = getSession(input?.sessionID)
-      if (!session) return
-      session.cleanup()
-      const before = output.text
-      const after = restoreText(before, session)
-      output.text = after
-      if (debug && after !== before) {
-        console.log("[opencode-vibeguard] 本次响应完成后还原：已修改 1 处文本片段")
+        // 工具参数如果直到结束都没闭合，也要把 carry 补成最后一个参数片段
+        for (const key of [...carries.keys()]) {
+          if (!key.startsWith(`tool:${index}:`)) continue
+          const carry = carries.get(key)
+          carries.delete(key)
+          const callIndex = Number(key.split(":")[2] ?? 0)
+          if (!Array.isArray(choice.delta.tool_calls)) choice.delta.tool_calls = []
+          choice.delta.tool_calls.push({
+            index: callIndex,
+            function: { arguments: restoreText(carry, session) },
+          })
+          changed = true
+        }
       }
-    },
 
-    "tool.execute.before": async (input, output) => {
-      const session = getSession(input?.sessionID)
-      if (!session) return
-      session.cleanup()
-      restoreDeep(output?.args, session)
+      // 非流式响应
+      if (typeof choice?.message?.content === "string") {
+        const restored = restoreText(choice.message.content, session)
+        if (restored !== choice.message.content) {
+          choice.message.content = restored
+          changed = true
+        }
+      }
+      for (const field of ["reasoning_content", "reasoning"]) {
+        if (typeof choice?.message?.[field] !== "string") continue
+        const restored = restoreText(choice.message[field], session)
+        if (restored !== choice.message[field]) {
+          choice.message[field] = restored
+          changed = true
+        }
+      }
+    }
+
+    return changed
+  }
+
+  const processEvent = (block) => {
+    const lines = block.split("\n")
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      if (!line.startsWith("data:")) continue
+      const payload = line.slice(5).trimStart()
+      if (payload === "[DONE]" || !payload) continue
+
+      let json
+      try {
+        json = JSON.parse(payload)
+      } catch {
+        continue
+      }
+
+      const changed = restoreChoice(json) || restoreJSONStrings(json, session)
+      if (changed) {
+        lines[i] = `data: ${JSON.stringify(json)}`
+        if (debug) log("http.response 已还原模型输出中的占位符")
+      }
+    }
+    return lines.join("\n")
+  }
+
+  const stream = response.body.pipeThrough(
+    new TransformStream({
+      transform(chunk, controller) {
+        buffer += decoder.decode(chunk, { stream: true })
+        buffer = buffer.replace(/\r\n/g, "\n")
+
+        for (;;) {
+          const idx = buffer.indexOf("\n\n")
+          if (idx === -1) break
+          const block = buffer.slice(0, idx)
+          buffer = buffer.slice(idx + 2)
+          controller.enqueue(new TextEncoder().encode(`${processEvent(block)}\n\n`))
+        }
+      },
+      flush(controller) {
+        buffer += decoder.decode()
+        buffer = buffer.replace(/\r\n/g, "\n")
+        if (buffer) {
+          controller.enqueue(new TextEncoder().encode(processEvent(buffer)))
+          buffer = ""
+        }
+      },
+    }),
+  )
+
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
+}
+
+/**
+ * 包装 AI SDK LanguageModelV3：
+ * - doGenerate：还原 text / reasoning 内容
+ * - doStream：按 delta 还原 text / reasoning（含跨 chunk 的半个占位符）
+ */
+function wrapLanguageModel(model, session, prefix, debug) {
+  if (!model || typeof model !== "object") return model
+
+  return new Proxy(model, {
+    get(target, prop, receiver) {
+      if (prop === "doGenerate" && typeof target.doGenerate === "function") {
+        return async (options) => {
+          if (debug) log("LanguageModel.doGenerate 已调用，准备还原")
+          return restoreGenerateResult(await target.doGenerate.call(target, options), session)
+        }
+      }
+
+      if (prop === "doStream" && typeof target.doStream === "function") {
+        return async (options) => {
+          if (debug) log("LanguageModel.doStream 已调用，准备还原流")
+          const result = await target.doStream.call(target, options)
+          if (!result || typeof result !== "object" || typeof result.stream?.pipeThrough !== "function") return result
+          return { ...result, stream: result.stream.pipeThrough(createRestoreStream(session, prefix, debug)) }
+        }
+      }
+
+      const value = Reflect.get(target, prop, target)
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+}
+
+/**
+ * 包装 provider SDK 的 languageModel 工厂。
+ *
+ * V2 对 `aisdk:` 包走 `AISDK.model` 直接构造模型，不会触发 `aisdk.language`
+ * hook；但 `aisdk.sdk` 会在模型构造前触发，因此在这里替换 SDK 的
+ * `languageModel()`，仍然能在模型输出进入 OpenCode 之前做还原。
+ */
+function wrapSDK(sdk, session, prefix, debug, wrappedSDKs, wrappedModels) {
+  if (!sdk || typeof sdk !== "object" || typeof sdk.languageModel !== "function") return sdk
+  if (wrappedSDKs.has(sdk)) return sdk
+
+  const wrapped = new Proxy(sdk, {
+    get(target, prop) {
+      if (prop === "languageModel") {
+        return (...args) => {
+          const model = wrapLanguageModel(target.languageModel(...args), session, prefix, debug)
+          wrappedModels.add(model)
+          return model
+        }
+      }
+      const value = Reflect.get(target, prop, target)
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  })
+
+  wrappedSDKs.add(wrapped)
+  return wrapped
+}
+
+/**
+ * OpenCode V2 插件定义。
+ * 用法（opencode.json / opencode.jsonc）：
+ *   { "plugins": ["opencode-vibeguard"] }
+ */
+export function createV2Plugin() {
+  return {
+    id: V2_PLUGIN_ID,
+    async setup(ctx) {
+      const directory = ctx?.location?.directory ?? process.cwd()
+      const config = await loadConfig(directory)
+      const debug = Boolean(process.env.OPENCODE_VIBEGUARD_DEBUG) || Boolean(config.debug)
+
+      if (debug) {
+        const from = config.loadedFrom ? config.loadedFrom : "未找到（插件将 no-op）"
+        log(`V2 配置：${from} enabled=${config.enabled}`)
+      }
+
+      if (!config.enabled) return
+
+      const patterns = buildPatternSet(config.patterns)
+      // V2 的 language hook 不携带 sessionID，因此所有会话共用一个占位符映射；
+      // hash 由进程内随机 secret 生成，占位符对 provider 依然不可逆。
+      const session = new PlaceholderSession({
+        prefix: config.prefix,
+        ttlMs: config.ttlMs,
+        maxMappings: config.maxMappings,
+      })
+
+      const registrations = []
+      const wrappedModels = new WeakSet()
+      const wrappedSDKs = new WeakSet()
+
+      const guard = (name, fn) => async (event) => {
+        try {
+          await fn(event)
+        } catch (error) {
+          if (debug) warn(`${name} 执行失败（已忽略）`, error)
+        }
+      }
+
+      for (const hook of REQUEST_HOOKS) {
+        registrations.push(
+          await ctx.session.hook(
+            hook,
+            guard(`session.${hook}`, (event) => {
+              session.cleanup()
+              redactRequest(event, patterns, session)
+            }),
+          ),
+        )
+      }
+
+      registrations.push(
+        await ctx.tool.hook(
+          "execute.before",
+          guard("tool.execute.before", (event) => {
+            session.cleanup()
+            restoreDeep(event?.input, session)
+          }),
+        ),
+      )
+
+      // 模型输出还原：http.response 是 V2 所有 provider 请求都会经过的入口。
+      registrations.push(
+        await ctx.session.hook(
+          "http.response",
+          guard("session.http.response", async (event) => {
+            session.cleanup()
+            if (!event?.response) return
+            event.response = await restoreResponseBody(event.response, session, config.prefix, debug)
+          }),
+        ),
+      )
+
+      // aisdk.sdk / language：在模型构造层包装，覆盖所有 `aisdk:` provider。
+      if (ctx.aisdk && typeof ctx.aisdk.hook === "function") {
+        registrations.push(
+          await ctx.aisdk.hook("sdk", (event) => {
+            try {
+              if (!event?.sdk) return
+              event.sdk = wrapSDK(event.sdk, session, config.prefix, debug, wrappedSDKs, wrappedModels)
+              if (debug) log("aisdk.sdk hook 已命中，包装 SDK")
+            } catch (error) {
+              if (debug) warn("aisdk.sdk 包装失败（已忽略）", error)
+            }
+          }),
+        )
+
+        registrations.push(
+          await ctx.aisdk.hook("language", (event) => {
+            try {
+              if (!event?.language || wrappedModels.has(event.language)) return
+              const wrapped = wrapLanguageModel(event.language, session, config.prefix, debug)
+              wrappedModels.add(wrapped)
+              event.language = wrapped
+              if (debug) log("aisdk.language hook 已命中，包装模型")
+            } catch (error) {
+              if (debug) warn("aisdk.language 包装失败（已忽略）", error)
+            }
+          }),
+        )
+      }
+
+      return async () => {
+        for (const registration of registrations) {
+          try {
+            await registration?.dispose?.()
+          } catch (error) {
+            if (debug) warn("hook 释放失败（已忽略）", error)
+          }
+        }
+      }
     },
   }
 }
 
-const V2Plugin = createV2Plugin()
-
-/**
- * 默认导出同时兼容 OpenCode V1 与 V2：
- * - V2（>= 2.0）：读取 id/setup，通过 session/tool/aisdk hooks 工作
- * - V1（>= 1.18.29）：对象入口支持 server()，返回 V1 hooks
- * - 更老的 V1：仍可使用命名导出 VibeGuardPrivacy
- */
-export default {
-  ...V2Plugin,
-  async server(ctx) {
-    return VibeGuardPrivacy(ctx ?? { directory: process.cwd() })
-  },
-}
+export default createV2Plugin()
