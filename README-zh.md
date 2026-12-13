@@ -162,6 +162,25 @@ npm i -D opencode-vibeguard
 
 注意：带厂商签名的思维链（Anthropic / Gemini 等）不能改写，否则回传时签名会失效；这类内容会保持原样，可能包含明文。
 
+## 按需揭示占位符
+
+默认情况下模型只能看到占位符。当用户明确要求查看真实值时，模型可以调用 `vibeguard_reveal` 工具。该功能默认关闭：
+
+```json
+{
+  "reveal": {
+    "enabled": true,
+    "categories": ["IPV4", "IPV6"]
+  }
+}
+```
+
+- `categories` 指定允许揭示的占位符类别（不区分大小写，默认 `["IPV4","IPV6"]`）。
+- `vibeguard_reveal` 一次只接受一个完整占位符，返回对应原文。
+- 插件会为当前 session 添加一条 `vibeguard.reveal` 的 ask 规则，因此每次揭示都会弹出确认；拒绝会作为错误返回给模型。
+- 确认后，该原文在当前 session 内等同于 `patterns.exclude`；其他值和其他 session 仍然脱敏。
+- 只有 `reveal.enabled` 为 `true` 且宿主提供 `ctx.tool.transform` 时才会注册该工具。
+
 ## 测试
 
 ```bash

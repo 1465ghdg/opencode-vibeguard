@@ -23,5 +23,9 @@
       "wallet_private_key", "env_secret", "basic_auth", "china_bank_card", "iban", "us_ssn", "passport"
     ],
     "exclude": ["example.com", "localhost", "127.0.0.1", "0.0.0.0"]
+  },
+  "reveal": {
+    "enabled": true,
+    "categories": ["IPV4", "IPV6"]
   }
 }

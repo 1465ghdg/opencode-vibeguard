@@ -25,24 +25,24 @@ function warn(message, error) {
   console.warn(`[opencode-vibeguard] ${message}`, error)
 }
 
-function redactString(value, patterns, session) {
+function redactString(value, patterns, session, allow) {
   if (typeof value !== "string" || !value) return value
-  return redactText(value, patterns, session).text
+  return redactText(value, patterns, session, allow).text
 }
 
 /** 递归处理 tool-result 的 value（string / json / error / content 四种形态）。 */
-function redactToolResultValue(value, patterns, session) {
-  if (typeof value === "string") return redactString(value, patterns, session)
-  if (value && typeof value === "object") redactDeep(value, patterns, session)
+function redactToolResultValue(value, patterns, session, allow) {
+  if (typeof value === "string") return redactString(value, patterns, session, allow)
+  if (value && typeof value === "object") redactDeep(value, patterns, session, allow)
   return value
 }
 
-function redactContentPart(part, patterns, session) {
+function redactContentPart(part, patterns, session, allow) {
   if (!part || typeof part !== "object") return
 
   if (part.type === "text") {
     if (typeof part.text === "string" && part.text) {
-      part.text = redactText(part.text, patterns, session).text
+      part.text = redactText(part.text, patterns, session, allow).text
     }
     return
   }
@@ -51,14 +51,14 @@ function redactContentPart(part, patterns, session) {
   if (part.type === "reasoning") {
     if (hasProviderSignature(part)) return
     if (typeof part.text === "string" && part.text) {
-      part.text = redactText(part.text, patterns, session).text
+      part.text = redactText(part.text, patterns, session, allow).text
     }
     return
   }
 
   // V2 的工具调用参数（模型输出的 input，下一轮会回传给 provider）
   if (part.type === "tool-call") {
-    if (part.input && typeof part.input === "object") redactDeep(part.input, patterns, session)
+    if (part.input && typeof part.input === "object") redactDeep(part.input, patterns, session, allow)
     return
   }
 
@@ -69,13 +69,13 @@ function redactContentPart(part, patterns, session) {
     if (result.type === "content" && Array.isArray(result.value)) {
       for (const item of result.value) {
         if (item?.type === "text" && typeof item.text === "string") {
-          item.text = redactText(item.text, patterns, session).text
+          item.text = redactText(item.text, patterns, session, allow).text
         }
       }
       return
     }
     if ("value" in result) {
-      result.value = redactToolResultValue(result.value, patterns, session)
+      result.value = redactToolResultValue(result.value, patterns, session, allow)
     }
   }
 }
@@ -84,11 +84,11 @@ function redactContentPart(part, patterns, session) {
  * 对 V2 请求里的 system / messages 做脱敏（原地修改）。
  * V2 使用 AI SDK 风格的 message：{ role, content: Part[] }。
  */
-export function redactRequest(event, patterns, session) {
+export function redactRequest(event, patterns, session, allow) {
   if (Array.isArray(event?.system)) {
     for (const part of event.system) {
       if (part?.type === "text" && typeof part.text === "string" && part.text) {
-        part.text = redactText(part.text, patterns, session).text
+        part.text = redactText(part.text, patterns, session, allow).text
       }
     }
   }
@@ -98,7 +98,7 @@ export function redactRequest(event, patterns, session) {
   for (const message of event.messages) {
     const content = message?.content
     if (!Array.isArray(content)) continue
-    for (const part of content) redactContentPart(part, patterns, session)
+    for (const part of content) redactContentPart(part, patterns, session, allow)
   }
 }
 
@@ -560,6 +560,40 @@ export function createV2Plugin() {
         maxMappings: config.maxMappings,
       })
 
+      /** 每个 session 已确认放行的原文，行为与 patterns.exclude 一致。 */
+      const revealedBySession = new Map()
+      const revealAllow = (sessionID) => {
+        const key = String(sessionID ?? "")
+        if (!key) return undefined
+        let allow = revealedBySession.get(key)
+        if (!allow) {
+          allow = new Set()
+          revealedBySession.set(key, allow)
+        }
+        return allow
+      }
+
+      /** 已确保存在 ask 规则的 session；默认策略是 allow，必须显式 ask 才会弹窗。 */
+      const revealPromptReady = new Set()
+      const ensureRevealPrompt = async (sessionID) => {
+        const key = String(sessionID ?? "")
+        if (!key) throw new Error("reveal 需要 sessionID")
+        if (revealPromptReady.has(key)) return
+
+        const info = await ctx.session.get({ sessionID: key })
+        const existing = Array.isArray(info?.permissions) ? info.permissions : []
+        const hasAsk = existing.some(
+          (rule) => rule?.action === "vibeguard.reveal" && rule?.effect === "ask",
+        )
+        if (!hasAsk) {
+          await ctx.session.update({
+            sessionID: key,
+            permissions: [...existing, { action: "vibeguard.reveal", resource: "*", effect: "ask" }],
+          })
+        }
+        revealPromptReady.add(key)
+      }
+
       const registrations = []
       const wrappedModels = new WeakSet()
       const wrappedSDKs = new WeakSet()
@@ -578,7 +612,7 @@ export function createV2Plugin() {
             hook,
             guard(`session.${hook}`, (event) => {
               session.cleanup()
-              redactRequest(event, patterns, session)
+              redactRequest(event, patterns, session, revealedBySession.get(String(event?.sessionID ?? "")))
             }),
           ),
         )
@@ -605,6 +639,72 @@ export function createV2Plugin() {
           }),
         ),
       )
+
+      // reveal 工具：用户确认后，把该原文加入当前 session 的放行集合。
+      if (config.reveal?.enabled && typeof ctx.tool?.transform === "function") {
+        const categories = new Set(config.reveal.categories)
+        registrations.push(
+          await ctx.tool.transform((editor) => {
+            editor.add({
+              name: "vibeguard_reveal",
+              description:
+                "Reveal one VibeGuard placeholder for this session. Use only when the user explicitly asks for the real value, or the task cannot continue without it. The user must approve each call.",
+              input: {
+                type: "object",
+                properties: {
+                  placeholder: {
+                    type: "string",
+                    description: "A complete placeholder such as __VG_IPV4_0123456789ab__",
+                  },
+                },
+                required: ["placeholder"],
+                additionalProperties: false,
+              },
+              options: { codemode: false },
+              async execute(input, context) {
+                const placeholder = String(input?.placeholder ?? "").trim()
+                if (!placeholder) {
+                  return { content: "No placeholder provided.", metadata: { revealed: false } }
+                }
+
+                const original = session.lookup(placeholder)
+                if (original === undefined) {
+                  return {
+                    content: `Unknown placeholder: ${placeholder}`,
+                    metadata: { revealed: false },
+                  }
+                }
+
+                const category = session.categoryOf(placeholder) ?? "UNKNOWN"
+                if (!categories.has(category)) {
+                  return {
+                    content: `Reveal is not allowed for category ${category}.`,
+                    metadata: { revealed: false, category },
+                  }
+                }
+
+                await ensureRevealPrompt(context.sessionID)
+                await ctx.permission.assert({
+                  sessionID: context.sessionID,
+                  agent: context.agent,
+                  source: { type: "tool", messageID: context.messageID, id: context.id },
+                  action: "vibeguard.reveal",
+                  resources: [placeholder],
+                  metadata: { category, placeholder },
+                })
+
+                revealAllow(context.sessionID)?.add(original)
+                if (debug) log(`reveal 已放行：${category} ${placeholder}`)
+
+                return {
+                  content: original,
+                  metadata: { revealed: true, category },
+                }
+              },
+            })
+          }),
+        )
+      }
 
       // aisdk.sdk / language：在模型构造层包装，覆盖所有 `aisdk:` provider。
       if (ctx.aisdk && typeof ctx.aisdk.hook === "function") {

@@ -162,6 +162,25 @@ Context- or checksum-gated rules:
 
 Note: provider-signed reasoning (Anthropic / Gemini, etc.) must not be rewritten or the signature will fail on the next turn. Those parts are left untouched and may still contain plaintext.
 
+## Reveal placeholders
+
+By default the model only sees placeholders. When the user explicitly asks for a real value, the model can call the `vibeguard_reveal` tool. It is opt-in:
+
+```json
+{
+  "reveal": {
+    "enabled": true,
+    "categories": ["IPV4", "IPV6"]
+  }
+}
+```
+
+- `categories` lists which placeholder categories may be revealed (case-insensitive, default `["IPV4","IPV6"]`).
+- `vibeguard_reveal` takes one complete placeholder and returns the original value.
+- The plugin adds a session-scoped `vibeguard.reveal` ask rule, so OpenCode prompts the user before each reveal. A rejection is returned to the model as an error.
+- After approval, that exact original behaves like `patterns.exclude` for the rest of the session; other values and other sessions stay redacted.
+- The tool is only registered when `reveal.enabled` is `true` and the host provides `ctx.tool.transform`.
+
 ## Tests
 
 ```bash

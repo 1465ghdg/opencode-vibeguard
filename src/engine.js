@@ -52,8 +52,9 @@ function insertCovered(covered, span) {
  * @param {string} input
  * @param {{ keywords: Array<{value:string,category:string}>, regex: Array<{pattern:string,flags:string,category:string,capture?:number|string,validate?:(value:string)=>boolean}>, exclude: Set<string> }} patterns
  * @param {{ getOrCreatePlaceholder(original: string, category: string): string, lookup?(placeholder: string): string|undefined }} session
+ * @param {Set<string>} [allow] 当前会话已确认放行的原文（与 exclude 行为一致）
  */
-export function redactText(input, patterns, session) {
+export function redactText(input, patterns, session, allow) {
   const text = String(input ?? "")
   if (!text) return { text, matches: [] }
 
@@ -71,6 +72,7 @@ export function redactText(input, patterns, session) {
       const original = text.slice(start, end)
       idx = end
       if (patterns.exclude.has(original)) continue
+      if (allow?.has(original)) continue
       if (typeof session.lookup === "function" && session.lookup(original) !== undefined) continue
       found.push({ start, end, original, category: rule.category })
     }
@@ -104,6 +106,7 @@ export function redactText(input, patterns, session) {
       if (!original) continue
       if (rule.validate && !rule.validate(original)) continue
       if (patterns.exclude.has(original)) continue
+      if (allow?.has(original)) continue
       if (typeof session.lookup === "function" && session.lookup(original) !== undefined) continue
       found.push({ start, end, original, category: rule.category })
     }

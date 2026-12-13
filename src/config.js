@@ -44,6 +44,14 @@ function normalizeConfig(raw) {
 
   const patterns = cfg.patterns && typeof cfg.patterns === "object" ? cfg.patterns : {}
 
+  const reveal = cfg.reveal && typeof cfg.reveal === "object" ? cfg.reveal : {}
+  const revealCategories = Array.isArray(reveal.categories)
+    ? reveal.categories
+        .map((x) => String(x ?? "").trim().toUpperCase())
+        .filter(Boolean)
+    : ["IPV4", "IPV6"]
+  const revealEnabled = reveal.enabled === true
+
   return {
     enabled,
     debug,
@@ -51,6 +59,10 @@ function normalizeConfig(raw) {
     ttlMs,
     maxMappings,
     patterns,
+    reveal: {
+      enabled: revealEnabled,
+      categories: revealCategories,
+    },
   }
 }
 

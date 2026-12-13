@@ -51,8 +51,9 @@ export function restoreDeep(value, session) {
  * @param {unknown} value
  * @param {{ keywords: Array<{value:string,category:string}>, regex: Array<{pattern:string,flags:string,category:string}>, exclude: Set<string> }} patterns
  * @param {{ getOrCreatePlaceholder(original: string, category: string): string }} session
+ * @param {Set<string>} [allow]
  */
-export function redactDeep(value, patterns, session) {
+export function redactDeep(value, patterns, session, allow) {
   const seen = new WeakSet()
 
   const walk = (node) => {
@@ -63,7 +64,7 @@ export function redactDeep(value, patterns, session) {
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
         const v = node[i]
-        if (typeof v === "string") node[i] = redactText(v, patterns, session).text
+        if (typeof v === "string") node[i] = redactText(v, patterns, session, allow).text
         if (v && typeof v === "object") walk(v)
       }
       return
@@ -73,7 +74,7 @@ export function redactDeep(value, patterns, session) {
 
     for (const key of Object.keys(node)) {
       const v = node[key]
-      if (typeof v === "string") node[key] = redactText(v, patterns, session).text
+      if (typeof v === "string") node[key] = redactText(v, patterns, session, allow).text
       if (v && typeof v === "object") walk(v)
     }
   }

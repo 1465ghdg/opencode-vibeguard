@@ -34,6 +34,8 @@ export class PlaceholderSession {
     this.forward = new Map()
     /** @type {Map<string,string>} */
     this.reverse = new Map()
+    /** @type {Map<string,string>} */
+    this.categories = new Map()
     /** @type {Map<string,number>} */
     this.created = new Map()
   }
@@ -45,6 +47,7 @@ export class PlaceholderSession {
       const original = this.forward.get(placeholder)
       this.forward.delete(placeholder)
       this.created.delete(placeholder)
+      this.categories.delete(placeholder)
       if (original !== undefined) this.reverse.delete(original)
     }
   }
@@ -61,6 +64,7 @@ export class PlaceholderSession {
     const original = this.forward.get(oldestPlaceholder)
     this.forward.delete(oldestPlaceholder)
     this.created.delete(oldestPlaceholder)
+    this.categories.delete(oldestPlaceholder)
     if (original !== undefined) this.reverse.delete(original)
   }
 
@@ -70,6 +74,10 @@ export class PlaceholderSession {
 
   lookupReverse(original) {
     return this.reverse.get(original)
+  }
+
+  categoryOf(placeholder) {
+    return this.categories.get(placeholder)
   }
 
   /**
@@ -109,12 +117,14 @@ export class PlaceholderSession {
     if (current === undefined) {
       this.forward.set(base, original)
       this.reverse.set(original, base)
+      this.categories.set(base, sanitizeCategory(category))
       this.created.set(base, now)
       return base
     }
 
     if (current === original) {
       this.reverse.set(original, base)
+      this.categories.set(base, sanitizeCategory(category))
       this.created.set(base, now)
       return base
     }
@@ -127,11 +137,13 @@ export class PlaceholderSession {
       if (prev === undefined) {
         this.forward.set(candidate, original)
         this.reverse.set(original, candidate)
+        this.categories.set(candidate, sanitizeCategory(category))
         this.created.set(candidate, now)
         return candidate
       }
       if (prev === original) {
         this.reverse.set(original, candidate)
+        this.categories.set(candidate, sanitizeCategory(category))
         this.created.set(candidate, now)
         return candidate
       }
