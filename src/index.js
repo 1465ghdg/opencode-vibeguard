@@ -102,6 +102,42 @@ export function redactRequest(event, patterns, session, allow) {
   }
 }
 
+const SYSTEM_MARKER = "opencode-vibeguard.instructions"
+
+/** 默认系统提示：告诉模型占位符是本地值，不要猜、不要重建。 */
+export function defaultSystemPrompt(revealEnabled) {
+  const lines = [
+    "VibeGuard privacy: strings shaped like `__VG_<CATEGORY>_<hash>__` are local placeholders.",
+    "Keep them verbatim. Do not guess, reconstruct, or replace them; they are restored locally after your response.",
+  ]
+  if (revealEnabled) {
+    lines.push(
+      "If a `vibeguard_reveal` tool is available, use it only when the user explicitly asks to see a value or the task cannot proceed without it.",
+    )
+  }
+  return lines.join("\n")
+}
+
+/**
+ * 把提示词注入到请求的 system 里；同一个请求只注入一次。
+ * 配置里的 system_prompt.text 非空时覆盖默认提示。
+ */
+export function injectSystemPrompt(event, config) {
+  if (!config?.systemPrompt?.enabled) return
+  if (!Array.isArray(event?.system)) return
+  if (event.system.some((part) => part?.metadata?.[SYSTEM_MARKER] === true)) return
+
+  const custom = typeof config.systemPrompt.text === "string" ? config.systemPrompt.text : ""
+  const text = custom.trim() ? custom : defaultSystemPrompt(config.reveal?.enabled === true)
+  if (!text.trim()) return
+
+  event.system.push({
+    type: "text",
+    text,
+    metadata: { [SYSTEM_MARKER]: true },
+  })
+}
+
 /**
  * 判断文本末尾是否可能是被流式切开的半个占位符。
  * 返回需要保留到下一段 delta 的尾部字符串。
@@ -613,6 +649,7 @@ export function createV2Plugin() {
             guard(`session.${hook}`, (event) => {
               session.cleanup()
               redactRequest(event, patterns, session, revealedBySession.get(String(event?.sessionID ?? "")))
+              injectSystemPrompt(event, config)
             }),
           ),
         )

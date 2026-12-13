@@ -181,6 +181,21 @@ By default the model only sees placeholders. When the user explicitly asks for a
 - After approval, that exact original behaves like `patterns.exclude` for the rest of the session; other values and other sessions stay redacted.
 - The tool is only registered when `reveal.enabled` is `true` and the host provides `ctx.tool.transform`.
 
+## System prompt
+
+To keep the model from guessing at placeholders, the plugin adds one system instruction per request (deduplicated). Disable or override it:
+
+```json
+{
+  "system_prompt": {
+    "enabled": true,
+    "text": "Keep VibeGuard placeholders verbatim."
+  }
+}
+```
+
+`enabled` defaults to `true`; a non-empty `text` replaces the default instruction.
+
 ## Tests
 
 ```bash

@@ -181,6 +181,21 @@ npm i -D opencode-vibeguard
 - 确认后，该原文在当前 session 内等同于 `patterns.exclude`；其他值和其他 session 仍然脱敏。
 - 只有 `reveal.enabled` 为 `true` 且宿主提供 `ctx.tool.transform` 时才会注册该工具。
 
+## 系统提示
+
+为了避免模型猜测或重建占位符，插件会在每个请求里注入一次系统提示（自动去重）。可以关闭或覆盖：
+
+```json
+{
+  "system_prompt": {
+    "enabled": true,
+    "text": "保持 VibeGuard 占位符原样。"
+  }
+}
+```
+
+`enabled` 默认为 `true`；`text` 非空时会替换默认提示。
+
 ## 测试
 
 ```bash
