@@ -49,7 +49,7 @@ function normalizeConfig(raw) {
     ? reveal.categories
         .map((x) => String(x ?? "").trim().toUpperCase())
         .filter(Boolean)
-    : ["IPV4", "IPV6"]
+    : []
   const revealEnabled = reveal.enabled === true
 
   const systemPrompt = cfg.system_prompt && typeof cfg.system_prompt === "object" ? cfg.system_prompt : {}
