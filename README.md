@@ -83,7 +83,7 @@ You can also pin a version:
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-vibeguard@0.4.0"]
+  "plugins": ["opencode-vibeguard@0.5.0"]
 }
 ```
 
@@ -125,10 +125,10 @@ General PII:
 | --- | --- |
 | `email` | Email addresses |
 | `china_phone` | Mainland China mobile numbers |
-| `china_id` | 18-digit Chinese ID numbers |
+| `china_id` | 18-digit Chinese IDs with birth-date and checksum validation |
 | `uuid` | UUIDs |
-| `ipv4` | IPv4 addresses |
-| `mac` | MAC addresses |
+| `ipv4` | IPv4 addresses validated by `net.isIP` |
+| `mac` | MAC addresses with colon/hyphen, excluding zero, broadcast and all-digit forms |
 
 High-confidence credentials:
 
@@ -146,6 +146,14 @@ High-confidence credentials:
 | `huggingface_token` | `hf_...` |
 | `npm_token` | `npm_...` |
 | `jwt` | Three-part JWTs |
+| `cloudflare_token` | Cloudflare `cfut_` / `cfat_` / `cfk_` / `cfoat_`, Origin CA `v1.0-...`, tunnel tokens |
+| `groq_key` | `gsk_...` |
+| `xai_key` | `xai-...` |
+| `pypi_token` | `pypi-...` |
+| `sendgrid_key` | `SG.<22>.<43>` |
+| `digitalocean_token` | `dop_v1_...` |
+| `relay_api_key` | Gateway/relay keys such as `oc_sk_...` and `or_sk_...` |
+| `ark_key` | Volcano Ark `ark-...` |
 
 Context- or checksum-gated rules:
 
@@ -153,12 +161,17 @@ Context- or checksum-gated rules:
 | --- | --- |
 | `ipv6` | Loose candidate + `net.isIP`, supports compressed, IPv4-mapped and `%zone` forms |
 | `wallet_private_key` | Field name + 64 hex chars, avoids transaction hashes |
-| `env_secret` | `PASSWORD=` / `TOKEN=` / `API_KEY=` assignments; masks only the value and keeps quotes |
+| `env_secret` | `PASSWORD` / `TOKEN` / `API_KEY` assignments; masks only the value and keeps quotes |
 | `basic_auth` | `user:password@host` in URLs; masks only the password |
 | `china_bank_card` | 16-19 digit bank cards with Luhn validation |
 | `iban` | IBAN with mod-97 validation |
 | `us_ssn` | US SSN with area/group/serial range checks |
 | `passport` | Passport numbers, gated by `passport` / `护照号` context |
+| `auth_header` | `Authorization` / `Proxy-Authorization`; masks only the credential value |
+| `x_auth_key` | Cloudflare `X-Auth-Key` / `X-Auth-User-Service-Key` |
+| `cjk_secret` | Chinese/Japanese/Korean password, key and token phrasing; masks only the value |
+| `birthday` | Birthday context plus a real date; rejects dates within the last year and future dates |
+| `serial` | `Serial` / `S/N` / `序列号` plus a separator; at least 6 chars with a digit |
 
 Note: provider-signed reasoning (Anthropic / Gemini, etc.) must not be rewritten or the signature will fail on the next turn. Those parts are left untouched and may still contain plaintext.
 

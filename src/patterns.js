@@ -95,6 +95,67 @@ function isValidIpv6(value) {
   return isIP(address) === 6
 }
 
+/** IPv4 用 net.isIP 校验，避免把版本号段、999.1.1.1 当成地址。 */
+function isValidIpv4(value) {
+  return isIP(String(value ?? "")) === 4
+}
+
+/** MAC：支持冒号和连字符；排除全零、广播、全数字和文档占位。 */
+function isValidMac(value) {
+  const mac = String(value ?? "").toLowerCase().replace(/-/g, ":")
+  if (!/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac)) return false
+  if (mac === "00:00:00:00:00:00" || mac === "ff:ff:ff:ff:ff:ff") return false
+  if (mac === "xx:xx:xx:xx:xx:xx") return false
+  return /[a-f]/.test(mac)
+}
+
+/** 18 位身份证：出生日期 + GB 11643 校验位。 */
+function isValidChinaId(value) {
+  const id = String(value ?? "").toUpperCase()
+  if (!/^[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dX]$/.test(id)) return false
+
+  const year = Number(id.slice(6, 10))
+  const month = Number(id.slice(10, 12))
+  const day = Number(id.slice(12, 14))
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return false
+
+  const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2]
+  const codes = "10X98765432"
+  const sum = weights.reduce((acc, weight, index) => acc + Number(id[index]) * weight, 0)
+  return codes[sum % 11] === id[17]
+}
+
+/** 生日：必须是真实日期，且早于一年前，避免把当天日志/截止日期当成生日。 */
+function isValidBirthday(value) {
+  const nums = String(value ?? "").match(/\d+/g) ?? []
+  if (nums.length !== 3) return false
+
+  const yearFirst = nums[0].length === 4
+  const year = Number(yearFirst ? nums[0] : nums[2])
+  const first = Number(yearFirst ? nums[1] : nums[0])
+  const second = Number(yearFirst ? nums[2] : nums[1])
+  if (year < 1900 || year > 2099) return false
+
+  const valid = (month, day) => {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return false
+    const date = new Date(Date.UTC(year, month - 1, day))
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return false
+    const cutoff = new Date()
+    cutoff.setFullYear(cutoff.getFullYear() - 1)
+    return date < cutoff
+  }
+
+  return valid(first, second) || valid(second, first)
+}
+
+/** 序列号：至少 6 位、含数字，且不是单一重复字符。 */
+function isValidSerial(value) {
+  const serial = String(value ?? "")
+  if (serial.length < 6 || !/\d/.test(serial)) return false
+  return serial.split("").some((ch) => ch !== serial[0])
+}
+
 /**
  * 内置规则：从 VibeGuard 的 builtin 规则移植（做了 JS 兼容调整）。
  * 目标是“低配置成本 + 尽量覆盖”，不追求 100% 精准。
@@ -116,8 +177,8 @@ const BUILTIN = new Map([
   [
     "openai_key",
     {
-      // 排除 Anthropic 的 sk-ant-；兼容 sk-proj- / sk-svcacct-
-      pattern: String.raw`\bsk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b`,
+      // 排除 Anthropic 的 sk-ant-；兼容 sk-proj- / sk-svcacct- / sk-admin-
+      pattern: String.raw`(?<![A-Za-z0-9_-])sk-(?!ant-)(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])`,
       flags: "",
       category: "OPENAI_KEY",
     },
@@ -165,7 +226,7 @@ const BUILTIN = new Map([
   [
     "slack_token",
     {
-      pattern: String.raw`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`,
+      pattern: String.raw`(?<![A-Za-z0-9_-])xox[abposr]-[0-9A-Za-z-]{10,}(?![A-Za-z0-9_-])`,
       flags: "",
       category: "SLACK_TOKEN",
     },
@@ -193,6 +254,87 @@ const BUILTIN = new Map([
       pattern: String.raw`\bnpm_[A-Za-z0-9]{20,}\b`,
       flags: "",
       category: "NPM_TOKEN",
+    },
+  ],
+  [
+    "cloudflare_token",
+    [
+      {
+        // cfut_ / cfat_ / cfk_ / cfoat_ 前缀的 user/account/global/OAuth token
+        pattern: String.raw`(?<![A-Za-z0-9_-])cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{40,}(?![A-Za-z0-9_-])`,
+        flags: "",
+        category: "CLOUDFLARE_TOKEN",
+      },
+      {
+        // Origin CA key：v1.0-<16+>-<40+>
+        pattern: String.raw`(?<![A-Za-z0-9_-])v1\.0-[A-Za-z0-9]{16,}-[A-Za-z0-9]{40,}(?![A-Za-z0-9_-])`,
+        flags: "",
+        category: "CLOUDFLARE_TOKEN",
+      },
+      {
+        // cloudflared tunnel token：{"a":...,"t":...,"s":...} 的 base64 前缀
+        pattern: String.raw`(?<![A-Za-z0-9+/_-])eyJhIjoi[A-Za-z0-9+/_-]{40,}={0,2}(?![A-Za-z0-9+/_=-])`,
+        flags: "",
+        category: "CLOUDFLARE_TOKEN",
+      },
+    ],
+  ],
+  [
+    "groq_key",
+    {
+      pattern: String.raw`(?<![A-Za-z0-9_-])gsk_[A-Za-z0-9]{40,}(?![A-Za-z0-9_-])`,
+      flags: "",
+      category: "GROQ_KEY",
+    },
+  ],
+  [
+    "xai_key",
+    {
+      pattern: String.raw`(?<![A-Za-z0-9_-])xai-[A-Za-z0-9]{40,}(?![A-Za-z0-9_-])`,
+      flags: "",
+      category: "XAI_KEY",
+    },
+  ],
+  [
+    "pypi_token",
+    {
+      pattern: String.raw`(?<![A-Za-z0-9_-])pypi-[A-Za-z0-9_-]{50,}(?![A-Za-z0-9_-])`,
+      flags: "",
+      category: "PYPI_TOKEN",
+    },
+  ],
+  [
+    "sendgrid_key",
+    {
+      pattern: String.raw`(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])`,
+      flags: "",
+      category: "SENDGRID_KEY",
+    },
+  ],
+  [
+    "digitalocean_token",
+    {
+      pattern: String.raw`(?<![A-Za-z0-9_])dop_v1_[a-f0-9]{64}(?![A-Za-z0-9_])`,
+      flags: "",
+      category: "DIGITALOCEAN_TOKEN",
+    },
+  ],
+  [
+    "relay_api_key",
+    {
+      // 网关/中转：oc_sk_…、or_sk_… 等 2-4 字母前缀 + _sk_
+      pattern: String.raw`(?<![A-Za-z0-9_-])[a-z]{2,4}_sk_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])`,
+      flags: "",
+      category: "RELAY_API_KEY",
+    },
+  ],
+  [
+    "ark_key",
+    {
+      // 火山方舟及其前置中转的 ark- 前缀 key；dark-… 和 ark-key 不算
+      pattern: String.raw`(?<![A-Za-z0-9_-])ark-[A-Za-z0-9][A-Za-z0-9_-]{15,}(?![A-Za-z0-9_-])`,
+      flags: "",
+      category: "ARK_KEY",
     },
   ],
   [
@@ -228,14 +370,14 @@ const BUILTIN = new Map([
     [
       {
         // JSON / YAML / shell 的带引号值：只遮引号内部，保留 JSON 语法
-        pattern: String.raw`(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|CREDENTIAL|AUTHORIZATION)[A-Z0-9_]*["']?\s*[:=]\s*["'](?<value>[^"'\n]+)["']`,
+        pattern: String.raw`(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|CREDENTIAL)[A-Z0-9_]*["']?\s*[:=]\s*["'](?<value>[^"'\n]+)["']`,
         flags: "",
         category: "SECRET",
         capture: "value",
       },
       {
         // .env / shell 的裸值
-        pattern: String.raw`(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|CREDENTIAL|AUTHORIZATION)[A-Z0-9_]*["']?\s*[:=]\s*(?<value>[^\s"',;]+)`,
+        pattern: String.raw`(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|CREDENTIAL)[A-Z0-9_]*["']?\s*[:=]\s*(?<value>[^\s"',;]+)`,
         flags: "",
         category: "SECRET",
         capture: "value",
@@ -249,6 +391,26 @@ const BUILTIN = new Map([
       pattern: String.raw`(?<=:\/\/)[^\/\s:@]+:(?<value>[^\/\s@]+)(?=@)`,
       flags: "",
       category: "BASIC_AUTH",
+      capture: "value",
+    },
+  ],
+  [
+    "auth_header",
+    {
+      // Authorization / Proxy-Authorization 的完整凭据值；保留头名和引号
+      pattern: String.raw`(?i)\b(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?<value>(?:bearer|basic|token|apikey)[ \t]+[A-Za-z0-9._~+/=-]{8,}|[A-Za-z0-9._~+/=-]{16,})["']?`,
+      flags: "",
+      category: "AUTH_HEADER",
+      capture: "value",
+    },
+  ],
+  [
+    "x_auth_key",
+    {
+      // Cloudflare 的 X-Auth-Key / X-Auth-User-Service-Key
+      pattern: String.raw`(?i)x-auth-(?:user-service-)?key["']?[ \t]*[:=][ \t]*["']?(?<value>[A-Za-z0-9._-]{16,})["']?`,
+      flags: "",
+      category: "X_AUTH_KEY",
       capture: "value",
     },
   ],
@@ -290,6 +452,38 @@ const BUILTIN = new Map([
     },
   ],
   [
+    "cjk_secret",
+    {
+      // 中文/日文/韩文语境里的密码、密钥、令牌：密码：hunter22、密钥为 xxx
+      pattern: String.raw`(?:密码|密碼|口令|安全码|安全碼|パスワード|暗証番号|비밀번호|암호|비번|密钥|密鑰|秘钥|秘鑰|私钥|私鑰|金钥|金鑰|令牌|授权码|授權碼|APIキー|アクセスキー|トークン|シークレット|토큰|비밀키|API 키|API키)[ \t]*(?:[:：=]|[为為是は는])?[ \t]*["'“「]?(?<value>(?=[A-Za-z0-9_\-/+=~!@#%^&*]*[A-Za-z])[A-Za-z0-9_\-/+=~!@#%^&*]{4,63}[A-Za-z0-9]|\d{6,})["'”」]?`,
+      flags: "i",
+      category: "CJK_SECRET",
+      capture: "value",
+    },
+  ],
+  [
+    "birthday",
+    {
+      // 生日语境 + 日期；单独出现的日期不算
+      pattern: String.raw`(?i)(?:\bdate[ \t]+of[ \t]+birth|\bbirth[ \t_-]?date|\bbirthday|\bdob\b|\bd\.o\.b\.?|\bborn(?:[ \t]+on)?|生日|出生日期|出生年月日|出生于|出生於|出生|誕生日|生年月日)[ \t]*[:：=]?[ \t]*(?:is|was|是|为|為|は)?[ \t]*["']?(?<value>\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}[ \t]*年[ \t]*\d{1,2}[ \t]*月[ \t]*\d{1,2}[ \t]*日?|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})["']?`,
+      flags: "",
+      category: "BIRTHDAY",
+      capture: "value",
+      validate: isValidBirthday,
+    },
+  ],
+  [
+    "serial",
+    {
+      // Serial / S/N / 序列号 + 分隔符；serial port、Serial.println 不算
+      pattern: String.raw`(?i)(?:(?:\bserial[ \t_-]?(?:number|num|no\.?|#)?|\bs/n|\bsn)(?:[ \t]*\([^)\n]{1,20}\))?["']?[ \t]*[:#=：][ \t]*|(?:序列号|序列號|シリアル番号|seriennummer)[ \t]*[:：=]?[ \t]*)["']?(?<value>[A-Za-z0-9][A-Za-z0-9-]{4,39})["']?`,
+      flags: "",
+      category: "SERIAL",
+      capture: "value",
+      validate: isValidSerial,
+    },
+  ],
+  [
     "email",
     {
       // URL authority（https://user:pass@host）里的 userinfo 不按 email 处理，避免密码被拆成多段
@@ -310,9 +504,11 @@ const BUILTIN = new Map([
   [
     "china_id",
     {
-      pattern: String.raw`(?<!\d)\d{17}[\dXx](?!\d)`,
+      // 18 位、出生日期合法、校验位匹配；比原来的纯长度匹配更严格
+      pattern: String.raw`(?<!\d)[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`,
       flags: "",
       category: "CHINA_ID",
+      validate: isValidChinaId,
     },
   ],
   [
@@ -326,18 +522,21 @@ const BUILTIN = new Map([
   [
     "ipv4",
     {
-      // 不校验每段 0-255；目标是覆盖常见情况
-      pattern: String.raw`(?:\d{1,3}\.){3}\d{1,3}`,
+      // 先匹配候选，再用 net.isIP 校验每段 0-255
+      pattern: String.raw`(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])`,
       flags: "",
       category: "IPV4",
+      validate: isValidIpv4,
     },
   ],
   [
     "mac",
     {
-      pattern: String.raw`(?:[0-9a-f]{2}:){5}[0-9a-f]{2}`,
-      flags: "i",
+      // 冒号或连字符；校验排除全零、广播、全数字和文档占位
+      pattern: String.raw`(?<![0-9A-Fa-f:-])(?:[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}|[0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})(?![0-9A-Fa-f:-])`,
+      flags: "",
       category: "MAC",
+      validate: isValidMac,
     },
   ],
 ])

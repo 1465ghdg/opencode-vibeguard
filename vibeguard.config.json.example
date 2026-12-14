@@ -20,7 +20,11 @@
       "private_key", "openai_key", "anthropic_key", "github_token", "gitlab_token",
       "google_api_key", "aws_access_key", "slack_token", "stripe_secret_key",
       "huggingface_token", "npm_token", "jwt", "ipv6",
-      "wallet_private_key", "env_secret", "basic_auth", "china_bank_card", "iban", "us_ssn", "passport"
+      "cloudflare_token", "groq_key", "xai_key", "pypi_token", "sendgrid_key",
+      "digitalocean_token", "relay_api_key", "ark_key",
+      "wallet_private_key", "env_secret", "basic_auth", "auth_header", "x_auth_key",
+      "cjk_secret", "birthday", "serial",
+      "china_bank_card", "iban", "us_ssn", "passport"
     ],
     "exclude": ["example.com", "localhost", "127.0.0.1", "0.0.0.0"]
   },

@@ -83,7 +83,7 @@ V2 配置示例：
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-vibeguard@0.4.0"]
+  "plugins": ["opencode-vibeguard@0.5.0"]
 }
 ```
 
@@ -125,10 +125,10 @@ npm i -D opencode-vibeguard
 | --- | --- |
 | `email` | 邮箱地址 |
 | `china_phone` | 中国大陆手机号 |
-| `china_id` | 18 位身份证号 |
+| `china_id` | 18 位身份证号，校验出生日期与校验位 |
 | `uuid` | UUID |
-| `ipv4` | IPv4 地址 |
-| `mac` | MAC 地址 |
+| `ipv4` | IPv4 地址，`net.isIP` 校验每段 0-255 |
+| `mac` | MAC 地址，支持冒号/连字符，排除全零、广播和全数字 |
 
 高置信度凭据：
 
@@ -146,6 +146,14 @@ npm i -D opencode-vibeguard
 | `huggingface_token` | `hf_...` |
 | `npm_token` | `npm_...` |
 | `jwt` | JWT（三段式） |
+| `cloudflare_token` | Cloudflare 的 `cfut_` / `cfat_` / `cfk_` / `cfoat_`、Origin CA `v1.0-...`、tunnel token |
+| `groq_key` | `gsk_...` |
+| `xai_key` | `xai-...` |
+| `pypi_token` | `pypi-...` |
+| `sendgrid_key` | `SG.<22>.<43>` |
+| `digitalocean_token` | `dop_v1_...` |
+| `relay_api_key` | 网关/中转的 `oc_sk_...`、`or_sk_...` 等 |
+| `ark_key` | 火山方舟 `ark-...` |
 
 带上下文或校验的规则：
 
@@ -153,12 +161,17 @@ npm i -D opencode-vibeguard
 | --- | --- |
 | `ipv6` | 宽松候选 + `net.isIP` 校验，支持压缩、IPv4-mapped、`%zone` |
 | `wallet_private_key` | 字段名 + 64 位 hex，避免误伤交易哈希 |
-| `env_secret` | `PASSWORD=` / `TOKEN=` / `API_KEY=` 等赋值，只遮值并保留引号 |
+| `env_secret` | 配置/脚本里的 `PASSWORD` / `TOKEN` / `API_KEY` 等赋值，只遮值并保留引号 |
 | `basic_auth` | URL 里的 `user:password@host`，只遮密码 |
 | `china_bank_card` | 16-19 位银行卡，Luhn 校验 |
 | `iban` | IBAN，mod-97 校验 |
 | `us_ssn` | 美国 SSN，校验 area/group/serial 区间 |
 | `passport` | 护照号，需要 `passport` / `护照号` 等字段上下文 |
+| `auth_header` | `Authorization` / `Proxy-Authorization`，只遮凭据值 |
+| `x_auth_key` | Cloudflare `X-Auth-Key` / `X-Auth-User-Service-Key` |
+| `cjk_secret` | 中文/日文/韩文里的密码、密钥、令牌，只遮值 |
+| `birthday` | 生日语境 + 真实日期，排除一年内和未来日期 |
+| `serial` | `Serial` / `S/N` / `序列号` + 分隔符，至少 6 位且含数字 |
 
 注意：带厂商签名的思维链（Anthropic / Gemini 等）不能改写，否则回传时签名会失效；这类内容会保持原样，可能包含明文。
 
