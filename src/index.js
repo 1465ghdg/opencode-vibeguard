@@ -17,6 +17,21 @@ export const V2_PLUGIN_ID = "opencode-vibeguard"
 /** OpenCode V2 的 session hook 中需要统一脱敏的请求类型。 */
 const REQUEST_HOOKS = ["context", "compaction", "generate", "title"]
 
+/** reveal 工具的输入必须是占位符，不能提前还原成原文。 */
+const REVEAL_TOOL_NAME = "vibeguard_reveal"
+
+function toolCallIdOf(part) {
+  return part?.id ?? part?.toolCallId
+}
+
+function toolNameOf(part) {
+  return part?.toolName ?? part?.name
+}
+
+function isRevealTool(name) {
+  return name === REVEAL_TOOL_NAME
+}
+
 function log(message) {
   console.log(`[opencode-vibeguard] ${message}`)
 }
@@ -197,6 +212,7 @@ function flushCarry(key, session, carries) {
  */
 function createRestoreStream(session, prefix, debug) {
   const carries = new Map()
+  const revealToolIds = new Set()
 
   return new TransformStream({
     transform(part, controller) {
@@ -205,16 +221,32 @@ function createRestoreStream(session, prefix, debug) {
         return
       }
 
-      if ((part.type === "text-delta" || part.type === "reasoning-delta") && typeof part.delta === "string") {
-        const restored = restoreDelta(part, session, prefix, carries)
-        if (debug) log(`stream ${part.type} delta=${JSON.stringify(restored.delta)}`)
-        // 只保留需要等待下一段补全的尾部；空 delta 不发送
-        if (restored.delta !== "") controller.enqueue(restored)
+      if (part.type === "text-delta" || part.type === "reasoning-delta") {
+        if (typeof part.delta === "string") {
+          const restored = restoreDelta(part, session, prefix, carries)
+          if (debug) log(`stream ${part.type} delta=${JSON.stringify(restored.delta)}`)
+          // 只保留需要等待下一段补全的尾部；空 delta 不发送
+          if (restored.delta !== "") controller.enqueue(restored)
+          return
+        }
+      }
+
+      if (part.type === "tool-input-start") {
+        const id = toolCallIdOf(part)
+        if (isRevealTool(toolNameOf(part)) && id) revealToolIds.add(id)
+        controller.enqueue(part)
         return
       }
 
       if (part.type === "text-end" || part.type === "reasoning-end" || part.type === "tool-input-end") {
-        const key = carryKey({ type: part.type.replace(/-end$/, ""), id: part.id })
+        const id = toolCallIdOf(part)
+        if (part.type === "tool-input-end" && id && revealToolIds.has(id)) {
+          // reveal 参数保持占位符原样，不做 carry 还原
+          revealToolIds.delete(id)
+          controller.enqueue(part)
+          return
+        }
+        const key = carryKey({ type: part.type.replace(/-end$/, ""), id })
         const flushed = flushCarry(key, session, carries)
         if (flushed) controller.enqueue(flushed)
         controller.enqueue(part)
@@ -222,6 +254,11 @@ function createRestoreStream(session, prefix, debug) {
       }
 
       if (part.type === "tool-input-delta" && typeof part.delta === "string") {
+        const id = toolCallIdOf(part)
+        if ((id && revealToolIds.has(id)) || isRevealTool(toolNameOf(part))) {
+          controller.enqueue(part)
+          return
+        }
         const restored = restoreDelta(part, session, prefix, carries)
         if (debug) log(`stream tool-input-delta delta=${JSON.stringify(restored.delta)}`)
         // 参数 delta 由框架累积；hold 的尾巴等 tool-input-end 时再补
@@ -230,6 +267,13 @@ function createRestoreStream(session, prefix, debug) {
       }
 
       if (part.type === "tool-call" && part.input && typeof part.input === "object") {
+        const id = toolCallIdOf(part)
+        const reveal = isRevealTool(toolNameOf(part)) || (id && revealToolIds.has(id))
+        if (id) revealToolIds.delete(id)
+        if (reveal) {
+          controller.enqueue(part)
+          return
+        }
         // 有些 provider 不逐段发 tool-input-delta，而是直接给解析好的 input。
         const before = JSON.stringify(part.input)
         restoreDeep(part.input, session)
@@ -256,6 +300,7 @@ function createRestoreStream(session, prefix, debug) {
           const flushed = flushCarry(key, session, carries)
           if (flushed) controller.enqueue(flushed)
         }
+        revealToolIds.clear()
       }
 
       controller.enqueue(part)
@@ -265,6 +310,7 @@ function createRestoreStream(session, prefix, debug) {
         const flushed = flushCarry(key, session, carries)
         if (flushed) controller.enqueue(flushed)
       }
+      revealToolIds.clear()
     },
   })
 }
@@ -279,6 +325,20 @@ function restoreGenerateResult(result, session) {
   return result
 }
 
+function isRevealToolNode(node) {
+  if (!node || typeof node !== "object" || Array.isArray(node)) return false
+  if (isRevealTool(node.function?.name)) return true
+  if (isRevealTool(node.name ?? node.toolName)) {
+    return (
+      node.input !== undefined ||
+      node.arguments !== undefined ||
+      node.type === "tool_use" ||
+      node.type === "tool-call"
+    )
+  }
+  return false
+}
+
 /** 递归还原 JSON 里所有字符串字段中的占位符（用于非流式响应）。 */
 function restoreJSONStrings(value, session) {
   let changed = false
@@ -287,6 +347,9 @@ function restoreJSONStrings(value, session) {
     if (!node || typeof node !== "object") return
     for (const key of Object.keys(node)) {
       const item = node[key]
+      // OpenAI 风格的 tool_calls 已在 restoreChoice 中处理（含 reveal 跳过逻辑）；
+      // Anthropic 流式的 partial_json 属于工具参数，也不在这里还原。
+      if (key === "tool_calls" || key === "partial_json") continue
       if (typeof item === "string") {
         const restored = restoreText(item, session)
         if (restored !== item) {
@@ -294,12 +357,30 @@ function restoreJSONStrings(value, session) {
           changed = true
         }
       } else if (item && typeof item === "object") {
+        // reveal 工具的入参必须保持占位符，等用户批准后由工具自己解析
+        if (isRevealToolNode(item)) continue
         walk(item)
       }
     }
   }
 
   walk(value)
+  return changed
+}
+
+function restoreMessageToolCalls(calls, session) {
+  if (!Array.isArray(calls)) return false
+  let changed = false
+  for (const call of calls) {
+    if (isRevealTool(call?.function?.name)) continue
+    const args = call?.function?.arguments
+    if (typeof args !== "string") continue
+    const restored = restoreText(args, session)
+    if (restored !== args) {
+      call.function.arguments = restored
+      changed = true
+    }
+  }
   return changed
 }
 
@@ -325,7 +406,13 @@ export async function restoreResponseBody(response, session, prefix, debug) {
       return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers })
     }
 
-    const restored = restoreJSONStrings(json, session)
+    let restoredTools = false
+    if (Array.isArray(json?.choices)) {
+      for (const choice of json.choices) {
+        if (restoreMessageToolCalls(choice?.message?.tool_calls, session)) restoredTools = true
+      }
+    }
+    const restored = restoreJSONStrings(json, session) || restoredTools
     if (debug && restored) log("http.response 已还原模型输出中的占位符")
 
     const headers = new Headers(response.headers)
@@ -347,6 +434,7 @@ export async function restoreResponseBody(response, session, prefix, debug) {
   headers.delete("content-encoding")
 
   const carries = new Map()
+  const toolNames = new Map()
   const decoder = new TextDecoder()
   let buffer = ""
 
@@ -380,10 +468,18 @@ export async function restoreResponseBody(response, session, prefix, debug) {
         // 工具参数里的占位符经常被切到多个 delta 里，和正文一样用 carry 拼接。
         if (Array.isArray(delta.tool_calls)) {
           for (const call of delta.tool_calls) {
+            const callIndex = call.index ?? 0
+            const nameKey = `${index}:${callIndex}`
+            const name = call?.function?.name
+            if (typeof name === "string" && name) toolNames.set(nameKey, name)
+
             const args = call?.function?.arguments
+            if (isRevealTool(toolNames.get(nameKey))) {
+              carries.delete(`tool:${index}:${callIndex}`)
+              continue
+            }
             if (typeof args !== "string") continue
 
-            const callIndex = call.index ?? 0
             const key = `tool:${index}:${callIndex}`
             const combined = (carries.get(key) ?? "") + args
             const hold = partialPlaceholderTail(combined, prefix)
@@ -417,9 +513,10 @@ export async function restoreResponseBody(response, session, prefix, debug) {
         // 工具参数如果直到结束都没闭合，也要把 carry 补成最后一个参数片段
         for (const key of [...carries.keys()]) {
           if (!key.startsWith(`tool:${index}:`)) continue
+          const callIndex = Number(key.split(":")[2] ?? 0)
           const carry = carries.get(key)
           carries.delete(key)
-          const callIndex = Number(key.split(":")[2] ?? 0)
+          if (isRevealTool(toolNames.get(`${index}:${callIndex}`))) continue
           if (!Array.isArray(choice.delta.tool_calls)) choice.delta.tool_calls = []
           choice.delta.tool_calls.push({
             index: callIndex,
@@ -445,6 +542,8 @@ export async function restoreResponseBody(response, session, prefix, debug) {
           changed = true
         }
       }
+
+      if (restoreMessageToolCalls(choice?.message?.tool_calls, session)) changed = true
     }
 
     return changed
@@ -465,7 +564,9 @@ export async function restoreResponseBody(response, session, prefix, debug) {
         continue
       }
 
-      const changed = restoreChoice(json) || restoreJSONStrings(json, session)
+      const choiceChanged = restoreChoice(json)
+      const stringsChanged = restoreJSONStrings(json, session)
+      const changed = choiceChanged || stringsChanged
       if (changed) {
         lines[i] = `data: ${JSON.stringify(json)}`
         if (debug) log("http.response 已还原模型输出中的占位符")
@@ -660,6 +761,8 @@ export function createV2Plugin() {
           "execute.before",
           guard("tool.execute.before", (event) => {
             session.cleanup()
+            // reveal 工具需要拿到原始占位符来做权限与映射校验
+            if (isRevealTool(event?.tool)) return
             restoreDeep(event?.input, session)
           }),
         ),
@@ -699,12 +802,20 @@ export function createV2Plugin() {
               },
               options: { codemode: false },
               async execute(input, context) {
-                const placeholder = String(input?.placeholder ?? "").trim()
+                let placeholder = String(input?.placeholder ?? "").trim()
                 if (!placeholder) {
                   return { content: "No placeholder provided.", metadata: { revealed: false } }
                 }
 
-                const original = session.lookup(placeholder)
+                let original = session.lookup(placeholder)
+                if (original === undefined) {
+                  // 兜底：若入参在到达工具前已被还原成原文，尝试反查规范占位符
+                  const canonical = session.lookupReverse(placeholder)
+                  if (canonical !== undefined) {
+                    placeholder = canonical
+                    original = session.lookup(placeholder)
+                  }
+                }
                 if (original === undefined) {
                   return {
                     content: `Unknown placeholder: ${placeholder}`,
