@@ -831,14 +831,20 @@ export function createV2Plugin() {
                   }
                 }
 
+                const display = { category, placeholder, value: original }
                 await ensureRevealPrompt(context.sessionID)
                 await ctx.permission.assert({
                   sessionID: context.sessionID,
                   agent: context.agent,
                   source: { type: "tool", messageID: context.messageID, id: context.id },
                   action: "vibeguard.reveal",
-                  resources: [placeholder],
-                  metadata: { category, placeholder },
+                  resources: [original],
+                  metadata: {
+                    category,
+                    placeholder,
+                    value: original,
+                    input: display,
+                  },
                 })
 
                 revealAllow(context.sessionID)?.add(original)
@@ -851,6 +857,22 @@ export function createV2Plugin() {
               },
             })
           }),
+        )
+      }
+
+      // 权限确认请求向用户展示真实值（只进入本地权限请求，不会发给模型）。
+      if (ctx.permission && typeof ctx.permission.hook === "function") {
+        registrations.push(
+          await ctx.permission.hook(
+            "evaluate",
+            guard("permission.evaluate", (event) => {
+              if (event?.action !== "vibeguard.reveal") return
+              const value = event?.metadata?.value
+              if (typeof value !== "string") return
+              const category = String(event.metadata.category ?? "UNKNOWN")
+              event.message = `Reveal ${category} value: ${value}`
+            }),
+          ),
         )
       }
 

@@ -190,7 +190,7 @@ npm i -D opencode-vibeguard
 
 - `categories` 指定允许揭示的占位符类别（不区分大小写）；不写则为空，任何类别都不会被揭示。
 - `vibeguard_reveal` 一次只接受一个完整占位符，返回对应原文。
-- 插件会为当前 session 添加一条 `vibeguard.reveal` 的 ask 规则，因此每次揭示都会弹出确认；拒绝会作为错误返回给模型。
+- 插件会为当前 session 添加一条 `vibeguard.reveal` 的 ask 规则，因此每次揭示都会弹出确认；确认请求会向用户展示真实值与类别，模型仍然只看到占位符。拒绝会作为错误返回给模型。
 - 确认后，该原文在当前 session 内等同于 `patterns.exclude`；其他值和其他 session 仍然脱敏。
 - 只有 `reveal.enabled` 为 `true` 且宿主提供 `ctx.tool.transform` 时才会注册该工具。
 
