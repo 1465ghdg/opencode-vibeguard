@@ -781,22 +781,82 @@ export function createV2Plugin() {
       )
 
       // reveal 工具：用户确认后，把该原文加入当前 session 的放行集合。
-      if (config.reveal?.enabled && typeof ctx.tool?.transform === "function") {
+      if (
+        config.reveal?.enabled &&
+        config.reveal.categories.length > 0 &&
+        typeof ctx.tool?.transform === "function"
+      ) {
         const categories = new Set(config.reveal.categories)
+        const allowedCategories = [...categories].sort().join(", ")
+        const timeoutSeconds =
+          Number.isFinite(config.reveal.timeoutSeconds) && config.reveal.timeoutSeconds >= 0
+            ? config.reveal.timeoutSeconds
+            : 120
+        const timeoutMs = timeoutSeconds > 0 ? timeoutSeconds * 1000 : 0
+
+        const cancelPendingReveal = async (context, original, placeholder) => {
+          if (typeof ctx.permission?.list !== "function" || typeof ctx.permission?.reply !== "function") {
+            return
+          }
+          try {
+            const pending = await ctx.permission.list({ sessionID: context.sessionID })
+            const requests = Array.isArray(pending)
+              ? pending
+              : Array.isArray(pending?.data)
+                ? pending.data
+                : []
+            const request = requests.find((item) => {
+              if (!item || item.action !== "vibeguard.reveal") return false
+              if (item.sessionID && item.sessionID !== context.sessionID) return false
+              const sameSource = item.source?.id !== undefined && item.source.id === context.id
+              const samePlaceholder = item.metadata?.placeholder === placeholder
+              if (!sameSource && !samePlaceholder) return false
+              return !Array.isArray(item.resources) || item.resources.includes(original)
+            })
+            if (!request?.id) return
+            await ctx.permission.reply({
+              sessionID: context.sessionID,
+              requestID: request.id,
+              decision: "reject",
+            })
+          } catch (error) {
+            if (debug) warn("reveal 超时清理权限请求失败（已忽略）", error)
+          }
+        }
+
+        const toolDescription = [
+          "Reveal one VibeGuard placeholder for this session.",
+          `Allowed categories: ${allowedCategories}.`,
+          "Use only when the user explicitly asks for the real value, or the task cannot continue without it.",
+          "The user must approve each call.",
+          timeoutMs > 0
+            ? `The request times out after ${timeoutSeconds} seconds and returns an error; set wait_forever to true only when the value is essential and waiting is acceptable.`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" ")
+
+        const inputProperties = {
+          placeholder: {
+            type: "string",
+            description: "A complete placeholder such as __VG_IPV4_0123456789ab__",
+          },
+        }
+        if (timeoutMs > 0) {
+          inputProperties.wait_forever = {
+            type: "boolean",
+            description: "Wait for the user's decision indefinitely instead of timing out.",
+          }
+        }
+
         registrations.push(
           await ctx.tool.transform((editor) => {
             editor.add({
               name: "vibeguard_reveal",
-              description:
-                "Reveal one VibeGuard placeholder for this session. Use only when the user explicitly asks for the real value, or the task cannot continue without it. The user must approve each call.",
+              description: toolDescription,
               input: {
                 type: "object",
-                properties: {
-                  placeholder: {
-                    type: "string",
-                    description: "A complete placeholder such as __VG_IPV4_0123456789ab__",
-                  },
-                },
+                properties: inputProperties,
                 required: ["placeholder"],
                 additionalProperties: false,
               },
@@ -832,14 +892,55 @@ export function createV2Plugin() {
                 }
 
                 await ensureRevealPrompt(context.sessionID)
-                await ctx.permission.assert({
+                const permissionInput = {
                   sessionID: context.sessionID,
                   agent: context.agent,
                   source: { type: "tool", messageID: context.messageID, id: context.id },
                   action: "vibeguard.reveal",
                   resources: [original],
                   metadata: { category, placeholder },
-                })
+                }
+
+                const waitForever = timeoutMs > 0 && input?.wait_forever === true
+                if (timeoutMs <= 0 || waitForever) {
+                  await ctx.permission.assert(permissionInput)
+                } else {
+                  let assertPromise
+                  try {
+                    assertPromise = Promise.resolve(ctx.permission.assert(permissionInput))
+                  } catch (error) {
+                    assertPromise = Promise.reject(error)
+                  }
+                  const outcome = assertPromise.then(
+                    () => ({ ok: true }),
+                    (error) => ({ ok: false, error }),
+                  )
+                  let timer
+                  const timeoutPromise = new Promise((resolve) => {
+                    timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs)
+                  })
+                  let raced
+                  try {
+                    raced = await Promise.race([outcome, timeoutPromise])
+                  } finally {
+                    clearTimeout(timer)
+                  }
+                  if (!raced.timedOut) {
+                    if (!raced.ok) throw raced.error
+                  } else {
+                    await cancelPendingReveal(context, original, placeholder)
+                    const settled = await Promise.race([
+                      outcome,
+                      new Promise((resolve) => setTimeout(() => resolve(null), 0)),
+                    ])
+                    if (!settled?.ok) {
+                      return {
+                        content: `Reveal request timed out after ${timeoutSeconds} seconds. The value was not revealed. Retry with wait_forever: true if you need to wait for the user.`,
+                        metadata: { revealed: false, timeout: true, category },
+                      }
+                    }
+                  }
+                }
 
                 revealAllow(context.sessionID)?.add(original)
                 if (debug) log(`reveal 已放行：${category} ${placeholder}`)

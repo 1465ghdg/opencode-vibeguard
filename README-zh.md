@@ -83,7 +83,7 @@ V2 配置示例：
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-vibeguard@0.5.0"]
+  "plugins": ["opencode-vibeguard@0.6.0"]
 }
 ```
 
@@ -183,16 +183,18 @@ npm i -D opencode-vibeguard
 {
   "reveal": {
     "enabled": true,
-    "categories": ["IPV4", "IPV6"]
+    "categories": ["IPV4", "IPV6"],
+    "timeout_seconds": 120
   }
 }
 ```
 
-- `categories` 指定允许揭示的占位符类别（不区分大小写）；不写则为空，任何类别都不会被揭示。
-- `vibeguard_reveal` 一次只接受一个完整占位符，返回对应原文。
+- `categories` 指定允许揭示的占位符类别（不区分大小写）；不写或为空时不会注册该工具，也不会揭示任何类别。工具描述会列出允许的类别。
+- `reveal.timeout_seconds` 控制权限确认等待用户的秒数，超时后会自动拒绝该请求并向模型返回超时错误（默认 `120`）。设为 `0` 表示不超时，此时工具不会向模型暴露 `wait_forever` 参数。
+- `vibeguard_reveal` 一次只接受一个完整占位符，返回对应原文；配置了超时时还可以传入 `wait_forever: true`，仅该次调用无限等待用户确认。
 - 插件会为当前 session 添加一条 `vibeguard.reveal` 的 ask 规则，因此每次揭示都会弹出确认；确认请求会向用户展示真实值与类别，模型仍然只看到占位符。拒绝会作为错误返回给模型。
 - 确认后，该原文在当前 session 内等同于 `patterns.exclude`；其他值和其他 session 仍然脱敏。
-- 只有 `reveal.enabled` 为 `true` 且宿主提供 `ctx.tool.transform` 时才会注册该工具。
+- 只有 `reveal.enabled` 为 `true`、`categories` 非空且宿主提供 `ctx.tool.transform` 时才会注册该工具。
 
 ## 系统提示
 

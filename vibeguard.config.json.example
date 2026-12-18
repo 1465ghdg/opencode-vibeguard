@@ -30,7 +30,8 @@
   },
   "reveal": {
     "enabled": true,
-    "categories": ["IPV4", "IPV6"]
+    "categories": ["IPV4", "IPV6"],
+    "timeout_seconds": 120
   },
   "system_prompt": {
     "enabled": true,

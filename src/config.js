@@ -30,6 +30,15 @@ function readJson(filepath) {
     .catch(() => null)
 }
 
+function parseTimeoutSeconds(input) {
+  const fallback = 120
+  if (typeof input !== "number" && typeof input !== "string") return fallback
+  const raw = typeof input === "string" ? input.trim() : input
+  if (raw === "") return fallback
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? value : fallback
+}
+
 function normalizeConfig(raw) {
   const cfg = raw && typeof raw === "object" ? raw : {}
 
@@ -51,6 +60,7 @@ function normalizeConfig(raw) {
         .filter(Boolean)
     : []
   const revealEnabled = reveal.enabled === true
+  const revealTimeoutSeconds = parseTimeoutSeconds(reveal.timeout_seconds)
 
   const systemPrompt = cfg.system_prompt && typeof cfg.system_prompt === "object" ? cfg.system_prompt : {}
   const systemPromptEnabled = systemPrompt.enabled === undefined ? true : Boolean(systemPrompt.enabled)
@@ -66,6 +76,7 @@ function normalizeConfig(raw) {
     reveal: {
       enabled: revealEnabled,
       categories: revealCategories,
+      timeoutSeconds: revealTimeoutSeconds,
     },
     systemPrompt: {
       enabled: systemPromptEnabled,

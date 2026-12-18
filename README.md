@@ -83,7 +83,7 @@ You can also pin a version:
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-vibeguard@0.5.0"]
+  "plugins": ["opencode-vibeguard@0.6.0"]
 }
 ```
 
@@ -183,16 +183,18 @@ By default the model only sees placeholders. When the user explicitly asks for a
 {
   "reveal": {
     "enabled": true,
-    "categories": ["IPV4", "IPV6"]
+    "categories": ["IPV4", "IPV6"],
+    "timeout_seconds": 120
   }
 }
 ```
 
-- `categories` lists which placeholder categories may be revealed (case-insensitive); when omitted it is empty, so no category can be revealed.
-- `vibeguard_reveal` takes one complete placeholder and returns the original value.
+- `categories` lists which placeholder categories may be revealed (case-insensitive); when omitted or empty, the tool is not registered and no category can be revealed. The allowed categories are included in the tool description.
+- `reveal.timeout_seconds` controls how long the permission prompt waits for the user before it is automatically rejected and the model receives a timeout error (default `120`). Set it to `0` to wait indefinitely; in that case the tool does not expose a `wait_forever` input.
+- `vibeguard_reveal` takes one complete placeholder and returns the original value. When a timeout is configured, it also accepts `wait_forever: true` to wait indefinitely for that call instead of timing out.
 - The plugin adds a session-scoped `vibeguard.reveal` ask rule, so OpenCode prompts the user before each reveal; the prompt shows the real value and category while the model still sees the placeholder. A rejection is returned to the model as an error.
 - After approval, that exact original behaves like `patterns.exclude` for the rest of the session; other values and other sessions stay redacted.
-- The tool is only registered when `reveal.enabled` is `true` and the host provides `ctx.tool.transform`.
+- The tool is only registered when `reveal.enabled` is `true`, `categories` is non-empty, and the host provides `ctx.tool.transform`.
 
 ## System prompt
 
