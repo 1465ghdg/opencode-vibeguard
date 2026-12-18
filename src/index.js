@@ -831,7 +831,6 @@ export function createV2Plugin() {
                   }
                 }
 
-                const display = { category, placeholder, value: original }
                 await ensureRevealPrompt(context.sessionID)
                 await ctx.permission.assert({
                   sessionID: context.sessionID,
@@ -839,12 +838,7 @@ export function createV2Plugin() {
                   source: { type: "tool", messageID: context.messageID, id: context.id },
                   action: "vibeguard.reveal",
                   resources: [original],
-                  metadata: {
-                    category,
-                    placeholder,
-                    value: original,
-                    input: display,
-                  },
+                  metadata: { category, placeholder },
                 })
 
                 revealAllow(context.sessionID)?.add(original)
@@ -867,10 +861,7 @@ export function createV2Plugin() {
             "evaluate",
             guard("permission.evaluate", (event) => {
               if (event?.action !== "vibeguard.reveal") return
-              const value = event?.metadata?.value
-              if (typeof value !== "string") return
-              const category = String(event.metadata.category ?? "UNKNOWN")
-              event.message = `Reveal ${category} value: ${value}`
+              event.message = "Allow revealing this value to the model?"
             }),
           ),
         )
